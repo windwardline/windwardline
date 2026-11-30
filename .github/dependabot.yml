@@ -1,0 +1,22 @@
+version: 2
+updates:
+  # "/" covers .github/workflows (the canary and the fleet's reusable review).
+  # "/templates" covers the canonical copies the conformance checker compares
+  # every lane repo against; without it the fleet's own Dependabot moved their
+  # pins and the canonical copy fell behind. The checker derives the required
+  # directories from the tree and fails if one is missing here.
+  - package-ecosystem: github-actions
+    directories:
+      - /
+      - /templates
+    schedule:
+      interval: weekly
+      day: monday
+      time: "09:30"
+      timezone: America/New_York
+    cooldown:
+      default-days: 7
+    groups:
+      github-actions:
+        patterns:
+          - "*"

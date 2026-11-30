@@ -990,6 +990,70 @@ else
 fi
 echo
 
+# Template pins follow Dependabot. Every lane repo's Dependabot moves its copy of
+# a template's third-party pins on Monday; nothing moved the canonical copy, so
+# byte-identity failed fleet-wide at each bump (2026-10-19, 2026-11-30). A
+# Dependabot lane over windwardline's templates/ opens the same bump here. The
+# directories are derived from the tree: any templates/ directory holding YAML
+# with a non-local `uses:` must be in an enabled github-actions lane with the
+# fleet's seven-day soak, so the canonical copy picks the same release the fleet
+# does. A step-only snippet carries no pin and is not required.
+required_json "repos/$OWNER/windwardline/git/trees/$WINDWARDLINE_SHA?recursive=1" \
+  "$OWNER/windwardline tree at $WINDWARDLINE_SHA for template pins"
+printf '%s' "$JSON" | jq -e '.truncated == false and (.tree | type == "array")' >/dev/null 2>&1 \
+  || die_incomplete "$OWNER/windwardline tree for template pins was truncated or malformed."
+template_yaml_rows=$(printf '%s' "$JSON" | jq -r '
+  .tree[] | select(.type == "blob" and (.path | test("^templates/.+\\.ya?ml$")))
+  | [.path, .sha] | @tsv') \
+  || die_incomplete "$OWNER/windwardline template YAML population could not be derived."
+[ -n "$template_yaml_rows" ] || die_incomplete "$OWNER/windwardline has no templates/ YAML; the template population is empty."
+template_pin_dirs="/"
+template_yaml_seen=0
+while IFS=$'\t' read -r tpath tsha; do
+  [ -n "$tpath" ] || continue
+  is_sha "$tsha" || die_incomplete "$tpath blob SHA was malformed."
+  template_yaml_seen=$((template_yaml_seen + 1))
+  required_content "repos/$OWNER/windwardline/git/blobs/$tsha" "$OWNER/windwardline $tpath"
+  if printf '%s\n' "$CONTENT" | grep -qE '^[[:space:]]*(-[[:space:]]+)?uses:[[:space:]]*["'"'"']?[^.[:space:]"'"'"']'; then
+    template_pin_dirs="$template_pin_dirs
+/${tpath%/*}"
+  fi
+done <<EOF
+$template_yaml_rows
+EOF
+template_pin_dirs=$(printf '%s\n' "$template_pin_dirs" | sort -u)
+template_pin_drift=""
+template_pin_fail=0
+if optional_content "repos/$OWNER/windwardline/contents/.github/dependabot.yml?ref=$WINDWARDLINE_SHA" \
+  "$OWNER/windwardline dependabot.yml at $WINDWARDLINE_SHA"; then
+  tp_analysis=$(printf '%s\n' "$CONTENT" | ruby "$YAML_INSPECTOR" dependabot 2>/dev/null) \
+    || die_incomplete "$OWNER/windwardline dependabot.yml could not be parsed structurally."
+  tp_covered=$(printf '%s' "$tp_analysis" | jq -r '
+    [.lanes[] | select(.ecosystem == "github-actions" and .enabled == true) | .paths[]] | unique | .[]') \
+    || die_incomplete "$OWNER/windwardline github-actions lane paths could not be derived."
+  while IFS= read -r tdir; do
+    [ -n "$tdir" ] || continue
+    printf '%s\n' "$tp_covered" | grep -qxF "$tdir" || template_pin_drift="$template_pin_drift template-pins:uncovered:$tdir"
+  done <<EOF
+$template_pin_dirs
+EOF
+  tp_days=$(printf '%s' "$tp_analysis" | jq -r '
+    [.lanes[] | select(.ecosystem == "github-actions" and .enabled == true)
+     | if .default_days_present then (.default_days | tonumber? // -1) else 0 end] | min // 0') \
+    || die_incomplete "$OWNER/windwardline github-actions cooldown could not be derived."
+  case "$tp_days" in -1) die_incomplete "$OWNER/windwardline github-actions cooldown was malformed." ;; esac
+  [ "$tp_days" -ge 7 ] || template_pin_drift="$template_pin_drift template-pins:cooldown-${tp_days}days"
+else
+  template_pin_drift=" template-pins:dependabot-missing"
+fi
+if [ -n "$template_pin_drift" ]; then
+  printf '%-22s %s\n' windwardline "${template_pin_drift# }"
+  template_pin_fail=1
+else
+  echo "Template pins follow Dependabot — github-actions lane covers $(printf '%s' "$template_pin_dirs" | tr '\n' ' ' | sed 's/ $//') ($template_yaml_seen template YAML file(s) read)."
+fi
+echo
+
 # The Neon preview-branch reaper is resolved the same way and for the same
 # reason: the fleet is measured against the governing blob on main, never
 # against this checkout.
@@ -1234,6 +1298,8 @@ EOF
 }
 
 fail=0
+# The template-pin check runs before this initialisation, so its verdict is folded in here.
+[ "$template_pin_fail" -eq 0 ] || fail=1
 
 # Ephemeral resource register — the durable answer to "what deletes what a NEW
 # vendor creates on its own".

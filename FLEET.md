@@ -193,6 +193,14 @@ enforces it now:
   A proposed-change test may inject a 40-hex SHA only through the printed test
   override. It decides what merges unattended, so presence
   is not evidence — the same reasoning as reading the cooldown value below.
+  Template pins follow Dependabot. Every templates/ directory holding YAML with
+  a third-party `uses:` sits in an enabled github-actions lane of this repo's
+  `.github/dependabot.yml`, with the same seven-day soak, so the canonical copy
+  receives the bump the fleet receives. The checker derives those directories
+  from the tree and reports `template-pins:*` when one is uncovered. This repo
+  has no CI, so its Dependabot PR is merged by hand; until it is, the lane repos
+  read `differs-from-template`. Before this, the template drifted fleet-wide at
+  each `create-github-app-token` release (2026-10-19, 2026-11-30).
   Green `semver-patch` and `semver-minor` Dependabot updates merge without a
   human; majors never merge. The lane is intended to label majors deferred and
   track them per repo, subject to the unresolved ordering decision recorded
