@@ -1351,7 +1351,48 @@ extra' ;;
     emit 200 "{\"sha\":\"dddddddddddddddddddddddddddddddddddddddd\",\"truncated\":false,\"tree\":$tree}"
     ;;
   repos/windwardline/windwardline/git/trees/dddddddddddddddddddddddddddddddddddddddd\?recursive=1)
-    emit 200 '{"sha":"dddddddddddddddddddddddddddddddddddddddd","truncated":false,"tree":[]}'
+    # A workflow template that carries a third-party pin, and a step template
+    # that carries none: only the first obliges Dependabot coverage.
+    emit 200 '{"sha":"dddddddddddddddddddddddddddddddddddddddd","truncated":false,"tree":[{"path":"templates/dependabot-auto-merge.yml","type":"blob","sha":"5555555555555555555555555555555555555555"},{"path":"templates/steps/ci-declared-gates-step.yml","type":"blob","sha":"6666666666666666666666666666666666666666"}]}'
+    ;;
+  repos/windwardline/windwardline/git/blobs/5555555555555555555555555555555555555555)
+    emit 200 "$(content_json 'jobs:
+  lane:
+    steps:
+      - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0')"
+    ;;
+  repos/windwardline/windwardline/git/blobs/6666666666666666666666666666666666666666)
+    emit 200 "$(content_json '- name: Declared gates
+  run: true')"
+    ;;
+  repos/windwardline/windwardline/contents/.github/dependabot.yml*)
+    case "$MOCK_SCENARIO" in
+      template_dependabot_missing) emit 404 '{"message":"Not Found"}' ;;
+      template_dir_uncovered) emit 200 "$(content_json 'version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7')" ;;
+      template_cooldown_short) emit 200 "$(content_json 'version: 2
+updates:
+  - package-ecosystem: github-actions
+    directories: ["/", "/templates"]
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 3')" ;;
+      *) emit 200 "$(content_json 'version: 2
+updates:
+  - package-ecosystem: github-actions
+    directories: ["/", "/templates"]
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7')" ;;
+    esac
     ;;
   repos/windwardline/ops/contents/.github/workflows\?ref=dddddddddddddddddddddddddddddddddddddddd)
     case "$MOCK_SCENARIO" in
@@ -2044,6 +2085,10 @@ run_pin_auditor_git_tree_case() {
 
 run_case valid-fixture valid 0 'Fleet conformant'
 run_case template-repo-included template_repo 0 'fixture[[:space:]]+✓'
+run_case template-pins-covered valid 0 'Template pins follow Dependabot — github-actions lane covers / /templates'
+run_case template-dependabot-missing-cannot-pass template_dependabot_missing 1 'template-pins:dependabot-missing'
+run_case template-dir-uncovered-cannot-pass template_dir_uncovered 1 'template-pins:uncovered:/templates'
+run_case template-cooldown-short-cannot-pass template_cooldown_short 1 'template-pins:cooldown-3days'
 run_case internal-visibility-cannot-pass internal_visibility 1 'visibility:.*internal|visibility.*INTERNAL'
 run_case branch-deletion-off-cannot-pass branch_deletion_off 1 'delete-branch-on-merge:off'
 run_case unlanded-branch-cannot-pass unlanded_branch 1 'unlanded-branch:docs/stray'
