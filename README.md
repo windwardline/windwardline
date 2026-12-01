@@ -1,6 +1,6 @@
 # Michael Peacock — Design Engineer
 
-I run [Windward Line](https://windwardline.com), a one-person software company.
+I run [Windward Line](https://windwardline.com), my independent software design and engineering practice.
 Six products shipped May–July 2026 — all live today, sharing one design
 language: written design specs, a token contract, and WCAG contrast rules
 enforced in CI.
