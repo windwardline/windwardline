@@ -276,7 +276,7 @@ remote_main=$(gh api "repos/$OWNER/windwardline/commits/main" --jq '.sha') \
 [ "$source_head" = "$remote_main" ] \
   || die "bootstrap source main is stale relative to GitHub"
 
-mkdir "$tmp/bootstrap-owned"
+mkdir "$tmp/bootstrap-owned" "$tmp/bootstrap-owned/lib"
 /usr/bin/ruby -e '
   root, *pairs = ARGV
   root = File.realpath(root)
@@ -312,6 +312,10 @@ mkdir "$tmp/bootstrap-owned"
   "$APP_KEY_VERIFIER" "$tmp/bootstrap-owned/github-app-key-verifier.rb" \
   "$HEADER_PROBE_BIN" "$tmp/bootstrap-owned/verify-live-headers.sh" \
   "$CONFORMANCE_BIN" "$tmp/bootstrap-owned/fleet-conformance.sh" \
+  "$SCRIPT_DIR/media_provenance.rb" "$tmp/bootstrap-owned/media_provenance.rb" \
+  "$SCRIPT_DIR/supabase_grants.rb" "$tmp/bootstrap-owned/supabase_grants.rb" \
+  "$SCRIPT_DIR/lib/lockfile-path.jq" "$tmp/bootstrap-owned/lib/lockfile-path.jq" \
+  "$SCRIPT_DIR/lib/lockfiles.jq" "$tmp/bootstrap-owned/lib/lockfiles.jq" \
   || die "bootstrap-owned source snapshot failed"
 VALIDATOR="$tmp/bootstrap-owned/bootstrap_config_validator.rb"
 INSPECTOR="$tmp/bootstrap-owned/actions_yaml_inspector.rb"

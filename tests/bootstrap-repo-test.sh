@@ -27,6 +27,10 @@ mkdir -p "$TMP/input/.github/workflows" "$TMP/input/.github" "$TMP/generated" \
 cp "$ROOT/scripts/bootstrap-repo.sh" "$HARNESS/scripts/bootstrap-repo.sh"
 cp "$ROOT/scripts/bootstrap_config_validator.rb" "$HARNESS/scripts/bootstrap_config_validator.rb"
 cp "$ROOT/scripts/actions_yaml_inspector.rb" "$HARNESS/scripts/actions_yaml_inspector.rb"
+cp "$ROOT/scripts/media_provenance.rb" "$HARNESS/scripts/media_provenance.rb"
+cp "$ROOT/scripts/supabase_grants.rb" "$HARNESS/scripts/supabase_grants.rb"
+mkdir -p "$HARNESS/scripts/lib"
+cp "$ROOT"/scripts/lib/*.jq "$HARNESS/scripts/lib/"
 cp "$ROOT/FLEET.md" "$HARNESS/FLEET.md"
 cp "$ROOT/templates/claude-review.yml" "$HARNESS/templates/claude-review.yml"
 cp "$ROOT/templates/dependabot-auto-merge.yml" "$HARNESS/templates/dependabot-auto-merge.yml"
@@ -454,6 +458,11 @@ chmod +x "$TEST_BIN/git"
 cat >"$TEST_BIN/conformance" <<'EOF'
 #!/bin/sh
 printf 'fleet conformance invoked\n' >>"$BOOTSTRAP_TEST_GH_LOG"
+here=$(cd "$(dirname "$0")" && pwd)
+for f in lib/lockfile-path.jq lib/lockfiles.jq media_provenance.rb supabase_grants.rb; do
+  [ -r "$here/$f" ] || { printf 'conformance snapshot is missing %s\n' "$f" >&2; exit 97; }
+done
+printf 'conformance snapshot complete\n' >>"$BOOTSTRAP_TEST_GH_LOG"
 printf 'fixture conformant\n'
 EOF
 chmod "$(stat -f %Lp "$ROOT/scripts/fleet-conformance.sh")" "$TEST_BIN/conformance"
@@ -1970,6 +1979,7 @@ if PATH="$TMP/hostile-bin:/usr/bin:/bin" \
    run_bootstrap --manifest "$TMP/apply.json" >"$TMP/apply.out" 2>&1 &&
    grep -q 'repo create windwardline/fixture-apply --public --template windwardline/fleet-template' "$TMP/gh.log" &&
    grep -q 'fleet conformance invoked' "$TMP/gh.log" &&
+   grep -q 'conformance snapshot complete' "$TMP/gh.log" &&
    grep -q 'Bootstrap complete: windwardline/fixture-apply' "$TMP/apply.out" &&
    jq -e '
      .name == "main-requires-green-ci" and
