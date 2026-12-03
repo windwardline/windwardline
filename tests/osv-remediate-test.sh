@@ -299,10 +299,560 @@ installation_listing_failure_fails() {
 dispatcher_usage() {
   rc=0
   bash "$SWEEP" remediate 2>"$TMP/derr" || rc=$?
-  check_fail 'remediate: not implemented yet' "$rc" 2 "$(cat "$TMP/derr")" 'not implemented'
+  check_fail 'remediate without --target is a usage error' "$rc" 2 "$(cat "$TMP/derr")" 'usage'
   rc=0
   bash "$SWEEP" bogus 2>"$TMP/derr" || rc=$?
   check_fail 'unknown subcommand' "$rc" 2 "$(cat "$TMP/derr")" 'usage'
+}
+
+# ---- remediate ------------------------------------------------------------
+RFIX=$ROOT/tests/fixtures/remediate
+TOKEN=stub-token-for-tests
+NOW=$(jq -n '"2026-12-03T14:07:00Z" | fromdate')
+DAY=86400
+BRANCH=fleet/osv-remediation-20261203
+CRAFT='{"repo":"craft","default_branch":"main","lockfiles":["package-lock.json"],"node_major":"24","package_manager":"npm"}'
+PATHFINDER='{"repo":"pathfinder","default_branch":"main","lockfiles":["pnpm-lock.yaml"],"node_major":"24","package_manager":"pnpm@10.34.5"}'
+WRITES='^api (POST|PATCH|PUT|DELETE) |^pr merge'
+
+# Stubs for remediate live in their own directory so discover's gh is untouched.
+#   gh           answers `gh api` from "METHOD<TAB>GLOB<TAB>STATUS<TAB>FILE"
+#                routes, case routes ($TMP/routes.case) before the defaults. An
+#                unrouted GET answers 404; an unrouted write fails loudly. Logs
+#                "api METHOD ENDPOINT" or "pr merge ARGS" to $GH_LOG and every
+#                --input body to $GH_BODIES. STATUS "leak" fails with the token
+#                in its message.
+#   osv-scanner  emits $OSV_BEFORE when the lockfile holds $OSV_MARKER, else
+#                $OSV_AFTER, with source.path made absolute as the real one
+#                does; exit 1 when it reports a vulnerability. $OSV_RC forces
+#                an exit code, $OSV_GARBAGE forces non-JSON output.
+#   npm          `update` copies $NPM_AFTER over the lockfile and appends to
+#                $NPM_TOUCH; `view PKG time --json` answers $NPM_TIME, or fails
+#                when $NPM_VIEW_FAIL is set.
+#   pnpm, node   report $PNPM_VERSION and $NODE_VERSION; pnpm update is a no-op.
+make_remediate_stubs() {
+  mkdir -p "$TMP/rbin" "$TMP/resp"
+  cat >"$TMP/rbin/gh" <<'STUB'
+#!/bin/bash
+if [ "$1" = pr ] && [ "$2" = merge ]; then
+  shift 2
+  printf 'pr merge %s\n' "$*" >>"$GH_LOG"
+  exit 0
+fi
+[ "$1" = api ] || { printf '%s\n' "$*" >>"$GH_LOG"; echo "stub gh: unexpected: $*" >&2; exit 2; }
+shift
+method=GET endpoint= jqexpr= input=
+while [ $# -gt 0 ]; do
+  case $1 in
+    -X) method=$2; shift ;;
+    --jq) jqexpr=$2; shift ;;
+    --input) input=$2; shift ;;
+    -H) shift ;;
+    --paginate) ;;
+    -*) echo "stub gh: unknown flag $1" >&2; exit 2 ;;
+    *) endpoint=${1#/} ;;
+  esac
+  shift
+done
+printf 'api %s %s\n' "$method" "$endpoint" >>"$GH_LOG"
+if [ -n "$input" ]; then
+  { printf '=== %s %s\n' "$method" "$endpoint"; cat "$input"; printf '\n'; } >>"$GH_BODIES"
+fi
+while IFS=$'\t' read -r m glob status file; do
+  [ "$m" = "$method" ] || continue
+  # shellcheck disable=SC2053
+  [[ $endpoint == $glob ]] || continue
+  case $status in
+    200)
+      [ "$file" = none ] && exit 0
+      if [ -n "$jqexpr" ]; then jq -r "$jqexpr" "$GH_RESP/$file"; else cat "$GH_RESP/$file"; fi
+      exit 0 ;;
+    leak) echo "gh: upstream said $GH_TOKEN (HTTP 500)" >&2; exit 1 ;;
+    *) echo "gh: stub refusal (HTTP $status)" >&2; exit 1 ;;
+  esac
+done < <(cat "$GH_ROUTES_CASE" "$GH_ROUTES_DEFAULT")
+if [ "$method" = GET ]; then echo "gh: Not Found (HTTP 404)" >&2; exit 1; fi
+echo "stub gh: unplanned $method $endpoint" >&2
+exit 1
+STUB
+  cat >"$TMP/rbin/osv-scanner" <<'STUB'
+#!/bin/bash
+printf 'osv-scanner %s\n' "$*" >>"$TOOL_LOG"
+lock=
+for a in "$@"; do case $a in --lockfile=*) lock=${a#--lockfile=} ;; esac; done
+[ -f "$lock" ] || { echo "failed to resolve path: $lock" >&2; exit 127; }
+if [ -n "${OSV_GARBAGE:-}" ]; then echo 'Scanning... not json'; exit 1; fi
+if [ -n "${OSV_RC:-}" ]; then echo 'internal error' >&2; exit "$OSV_RC"; fi
+if grep -q -- "$OSV_MARKER" "$lock"; then src=$OSV_BEFORE; else src=$OSV_AFTER; fi
+jq --arg p "$PWD/$lock" '.results |= map(.source.path = $p)' "$src"
+if jq -e '[.results[].packages[]? | select((.vulnerabilities // []) | length > 0)] | length > 0' "$src" >/dev/null; then
+  exit 1
+fi
+exit 0
+STUB
+  cat >"$TMP/rbin/npm" <<'STUB'
+#!/bin/bash
+printf 'npm %s\n' "$*" >>"$TOOL_LOG"
+case $1 in
+  --version) echo 11.6.2 ;;
+  update)
+    if [ -n "${NPM_AFTER:-}" ]; then cp "$NPM_AFTER" package-lock.json; fi
+    if [ -n "${NPM_TOUCH:-}" ]; then echo ' ' >>"$NPM_TOUCH"; fi ;;
+  view)
+    if [ -n "${NPM_VIEW_FAIL:-}" ]; then echo 'npm error code ENOTFOUND' >&2; exit 1; fi
+    cat "$NPM_TIME" ;;
+  *) echo "stub npm: unexpected $*" >&2; exit 2 ;;
+esac
+STUB
+  cat >"$TMP/rbin/pnpm" <<'STUB'
+#!/bin/bash
+printf 'pnpm %s\n' "$*" >>"$TOOL_LOG"
+case $1 in
+  --version) echo "$PNPM_VERSION" ;;
+  update) ;;
+  *) echo "stub pnpm: unexpected $*" >&2; exit 2 ;;
+esac
+STUB
+  # shellcheck disable=SC2016 # expands when the stub runs
+  printf '#!/bin/bash\necho "$NODE_VERSION"\n' >"$TMP/rbin/node"
+  chmod +x "$TMP/rbin"/*
+
+  echo '[]' >"$TMP/resp/empty"
+  echo '{}' >"$TMP/resp/obj"
+  echo '{"number":77}' >"$TMP/resp/issue77"
+  echo '{"number":90}' >"$TMP/resp/pull90"
+  printf '%s\n' \
+    'GET	repos/windwardline/*/issues?labels=osv-remediation&state=open*	200	empty' \
+    'GET	repos/windwardline/*/issues?labels=osv-remediation&state=closed*	200	empty' \
+    'GET	repos/windwardline/*/labels/osv-remediation	200	obj' \
+    'GET	repos/windwardline/*/pulls?state=open*	200	empty' \
+    'GET	repos/windwardline/*/dependabot/alerts*	200	empty' \
+    'POST	repos/windwardline/*/issues	200	issue77' \
+    'POST	repos/windwardline/*/issues/*/comments	200	obj' \
+    'POST	repos/windwardline/*/issues/*/labels	200	empty' \
+    'PATCH	repos/windwardline/*/issues/*	200	obj' \
+    'POST	repos/windwardline/*/pulls	200	pull90' \
+    'PATCH	repos/windwardline/*/pulls/*	200	obj' \
+    'DELETE	repos/windwardline/*/git/refs/heads/*	200	none' \
+    >"$TMP/routes.default"
+
+  # A clone of https://x-access-token:TOKEN@github.com/windwardline/R.git lands
+  # on the bare repo $TMP/remotes/R.git; commits carry a test identity.
+  cat >"$TMP/gitconfig" <<EOF
+[user]
+	name = OSV Sweeper Test
+	email = sweeper-test@example.invalid
+[init]
+	defaultBranch = main
+[protocol "file"]
+	allow = always
+[url "file://$TMP/remotes/"]
+	insteadOf = https://x-access-token:$TOKEN@github.com/windwardline/
+EOF
+}
+make_remediate_stubs
+
+tgit() { GIT_CONFIG_GLOBAL=$TMP/gitconfig GIT_CONFIG_NOSYSTEM=1 git "$@"; }
+# route METHOD GLOB STATUS FILE: a case route, matched before the defaults.
+route() { printf '%s\t%s\t%s\t%s\n' "$@" >>"$TMP/routes.case"; }
+# respond NAME JSON: a response file for route.
+respond() { printf '%s\n' "$2" >"$TMP/resp/$1"; }
+
+# make_remote NAME KIND: a bare repo whose main holds a vulnerable lockfile,
+# plus a branch `throwaway` at the same commit.
+make_remote() {
+  local src=$TMP/src-$1 bare=$TMP/remotes/$1.git
+  rm -rf "$src" "$bare"
+  mkdir -p "$src" "$bare"
+  if [ "$2" = pnpm ]; then
+    cp "$RFIX/pnpm-package.json" "$src/package.json"
+    cp "$RFIX/pnpm-lock.yaml" "$src/pnpm-lock.yaml"
+  else
+    cp "$RFIX/package.json" "$src/package.json"
+    cp "$RFIX/lock-before.json" "$src/package-lock.json"
+  fi
+  tgit -C "$src" init -q
+  tgit -C "$src" add -A
+  tgit -C "$src" commit -q -m init
+  tgit -C "$src" branch throwaway
+  tgit -C "$bare" init -q --bare
+  tgit -C "$src" push -q "$bare" main throwaway
+}
+
+# reset_case [pnpm]: a fresh remote, no case routes, and the default scenario:
+# one fixable finding that npm update clears.
+reset_case() {
+  : >"$TMP/routes.case"
+  if [ "${1:-npm}" = pnpm ]; then make_remote pathfinder pnpm; else make_remote craft npm; fi
+  OSV_BEFORE=$RFIX/osv-before.json
+  OSV_AFTER=$RFIX/osv-after.json
+  OSV_MARKER='"7.0.6"'
+  OSV_RC=
+  OSV_GARBAGE=
+  NPM_AFTER=$RFIX/lock-after.json
+  NPM_TOUCH=
+  NPM_VIEW_FAIL=
+  NPM_TIME=$TMP/npm-time.json
+  echo '{}' >"$NPM_TIME"
+  NODE_VERSION=v24.11.1
+  PNPM_VERSION=10.34.5
+}
+
+# published_days_ago VERSION DAYS: registry time for VERSION, DAYS before NOW.
+published_days_ago() {
+  jq -n --arg v "$1" --argjson t $((NOW - $2 * DAY)) '{($v): ($t | todate | sub("Z$"; ".123Z"))}' >"$NPM_TIME"
+}
+
+# remediate TARGET [ARGS...]: run remediate; sets out, err, rc.
+remediate() {
+  : >"$TMP/gh.log"
+  : >"$TMP/gh.bodies"
+  : >"$TMP/tool.log"
+  rc=0
+  out=$(cd "$TMP" && env GH_TOKEN="$TOKEN" GH_LOG="$TMP/gh.log" GH_BODIES="$TMP/gh.bodies" GH_RESP="$TMP/resp" \
+    GH_ROUTES_CASE="$TMP/routes.case" GH_ROUTES_DEFAULT="$TMP/routes.default" TOOL_LOG="$TMP/tool.log" \
+    OSV_BEFORE="$OSV_BEFORE" OSV_AFTER="$OSV_AFTER" OSV_MARKER="$OSV_MARKER" OSV_RC="$OSV_RC" OSV_GARBAGE="$OSV_GARBAGE" \
+    NPM_AFTER="$NPM_AFTER" NPM_TOUCH="$NPM_TOUCH" NPM_VIEW_FAIL="$NPM_VIEW_FAIL" NPM_TIME="$NPM_TIME" \
+    NODE_VERSION="$NODE_VERSION" PNPM_VERSION="$PNPM_VERSION" \
+    GIT_CONFIG_GLOBAL="$TMP/gitconfig" GIT_CONFIG_NOSYSTEM=1 PATH="$TMP/rbin:$PATH" \
+    bash "$SWEEP" remediate --target "$1" --now "$NOW" "${@:2}" 2>"$TMP/rerr") || rc=$?
+  err=$(cat "$TMP/rerr")
+}
+
+# has NAME FILE ERE / lacks NAME FILE ERE: a log line matches, or none does.
+has() {
+  local hits
+  hits=$(grep -cE -- "$3" "$2")
+  if [ "$hits" -gt 0 ]; then ok "$1"; else not_ok "$1: no /$3/ in $(basename "$2"): $(head -c 600 "$2")"; fi
+}
+lacks() {
+  local hits
+  hits=$(grep -cE -- "$3" "$2")
+  if [ "$hits" -eq 0 ]; then ok "$1"; else not_ok "$1: found /$3/ in $(basename "$2"): $(grep -E -- "$3" "$2" | head -3)"; fi
+}
+# action NAME WANT: the summary line's action field.
+action() { check "$1" "$(printf '%s' "$out" | cut -f5)" "$2"; }
+# remote_branches NAME: the bare remote's branches on one line.
+remote_branches() { tgit -C "$TMP/remotes/$1.git" for-each-ref --format='%(refname:short)' refs/heads | tr '\n' ' '; }
+
+clean_closes_stale_pr_and_issue() {
+  reset_case
+  OSV_BEFORE=$RFIX/osv-after.json
+  respond open '[{"number":12,"pull_request":{"merged_at":null}},{"number":13}]'
+  respond pull12 '{"number":12,"head":{"ref":"fleet/osv-remediation-20261201","sha":"aaa111"},"base":{"ref":"main"}}'
+  route GET 'repos/windwardline/craft/issues?labels=osv-remediation&state=open*' 200 open
+  route GET 'repos/windwardline/craft/pulls/12' 200 pull12
+  remediate "$CRAFT"
+  check 'clean: exit 0' "$rc" 0
+  check 'clean: summary line' "$out" "$(printf 'craft\t1\t4\t0\tclean')"
+  has 'clean: comments on the stale PR' "$TMP/gh.log" '^api POST repos/windwardline/craft/issues/12/comments$'
+  has 'clean: closes the stale PR' "$TMP/gh.log" '^api PATCH repos/windwardline/craft/pulls/12$'
+  has 'clean: deletes its branch' "$TMP/gh.log" '^api DELETE repos/windwardline/craft/git/refs/heads/fleet/osv-remediation-20261201$'
+  has 'clean: closes the issue' "$TMP/gh.log" '^api PATCH repos/windwardline/craft/issues/13$'
+  has 'clean: comment says main is already clean' "$TMP/gh.bodies" 'main is already clean'
+  lacks 'clean: no update run' "$TMP/tool.log" '^npm update'
+}
+
+fixable_opens_one_pr_and_arms_automerge() {
+  reset_case
+  remediate "$CRAFT"
+  check 'fixable: exit 0' "$rc" 0
+  check 'fixable: summary line' "$out" "$(printf 'craft\t1\t3\t1\tpr #90')"
+  has 'fixable: npm update under a 7-day --before' "$TMP/tool.log" \
+    '^npm update cross-spawn --package-lock-only --ignore-scripts --before=2026-11-26T14:07:00Z$'
+  check 'fixable: dated branch pushed' "$(remote_branches craft)" "$BRANCH main throwaway "
+  check 'fixable: only package-lock.json changed' \
+    "$(tgit -C "$TMP/remotes/craft.git" diff --name-only main "$BRANCH")" 'package-lock.json'
+  has 'fixable: PR title' "$TMP/gh.bodies" '"title":"fix\(deps\): remediate 1 OSV finding\(s\)"'
+  has 'fixable: PR from the dated branch to main' "$TMP/gh.bodies" "\"head\":\"$BRANCH\",\"base\":\"main\""
+  has 'fixable: PR labelled' "$TMP/gh.log" '^api POST repos/windwardline/craft/issues/90/labels$'
+  has 'fixable: auto-merge armed' "$TMP/gh.log" '^pr merge 90 -R windwardline/craft --squash --auto --delete-branch$'
+  has 'fixable: body row names advisory, versions, lockfile, alert' "$TMP/gh.bodies" \
+    '\| GHSA-ghv9-86vm-4v8m \| cross-spawn \| 7\.0\.6 → 7\.1\.0 \| package-lock\.json \| no alert \|'
+  has 'fixable: body gives the scanner result after' "$TMP/gh.bodies" 'Scanner after: none'
+  case "$out$err$(cat "$TMP/gh.bodies")" in
+    *"$TOKEN"*) not_ok 'fixable: the token never reaches output or a body' ;;
+    *) ok 'fixable: the token never reaches output or a body' ;;
+  esac
+}
+
+unfixable_files_issue_no_pr() {
+  reset_case
+  OSV_BEFORE=$RFIX/osv-unfixable.json
+  OSV_MARKER='"name"'
+  remediate "$CRAFT"
+  check 'unfixable: exit 0' "$rc" 0
+  action 'unfixable: issue #77' 'issue #77'
+  has 'unfixable: issue opened with the label' "$TMP/gh.bodies" '"labels":\["osv-remediation"\]'
+  has 'unfixable: issue names the finding and why' "$TMP/gh.bodies" 'picomatch \| 4\.0\.7 \| package-lock\.json \| no fixed version'
+  lacks 'unfixable: no update run' "$TMP/tool.log" '^npm update'
+  lacks 'unfixable: no PR' "$TMP/gh.log" 'pulls$'
+  check 'unfixable: nothing pushed' "$(remote_branches craft)" 'main throwaway '
+}
+
+soak_files_issue_with_clear_date() {
+  reset_case
+  NPM_AFTER=
+  published_days_ago 7.1.0 2
+  remediate "$CRAFT"
+  check 'soak npm: exit 0' "$rc" 0
+  action 'soak npm: issue' 'issue #77'
+  has 'soak npm: clear date is publish + 7 days' "$TMP/gh.bodies" 'in 7-day soak until 2026-12-08'
+  lacks 'soak npm: no PR' "$TMP/gh.log" 'pulls$'
+  reset_case pnpm
+  OSV_MARKER='7.0.6'
+  published_days_ago 7.1.0 2
+  remediate "$PATHFINDER"
+  check 'soak pnpm: exit 0' "$rc" 0
+  has 'soak pnpm: pnpm update -r --lockfile-only' "$TMP/tool.log" '^pnpm update -r cross-spawn --lockfile-only$'
+  has 'soak pnpm: clear date from the registry' "$TMP/gh.bodies" 'in 7-day soak until 2026-12-08'
+  lacks 'soak pnpm: no PR' "$TMP/gh.log" 'pulls$'
+}
+
+outside_range_files_issue() {
+  reset_case
+  NPM_AFTER=
+  published_days_ago 7.1.0 30
+  remediate "$CRAFT"
+  check 'outside range: exit 0' "$rc" 0
+  action 'outside range: issue' 'issue #77'
+  has 'outside range: reason named' "$TMP/gh.bodies" 'fix outside the declared range'
+}
+
+manifest_touch_errors() {
+  reset_case
+  NPM_TOUCH=package.json
+  remediate "$CRAFT"
+  check 'manifest touch: exit 1' "$rc" 1
+  action 'manifest touch: error names the path' 'error: touched package.json'
+  lacks 'manifest touch: no writes' "$TMP/gh.log" "$WRITES"
+  check 'manifest touch: nothing pushed' "$(remote_branches craft)" 'main throwaway '
+}
+
+scan_uses_repo_config() {
+  reset_case
+  OSV_BEFORE=$RFIX/osv-after.json
+  remediate "$CRAFT"
+  lacks 'scan config: none without osv-scanner.toml' "$TMP/tool.log" 'config='
+  printf '[[IgnoredVulns]]\nid = "GHSA-0000-0000-0000"\nreason = "test"\n' >"$TMP/src-craft/osv-scanner.toml"
+  tgit -C "$TMP/src-craft" add osv-scanner.toml
+  tgit -C "$TMP/src-craft" commit -q -m config
+  tgit -C "$TMP/src-craft" push -q "$TMP/remotes/craft.git" main
+  remediate "$CRAFT"
+  has 'scan config: the repo'"'"'s osv-scanner.toml is passed' "$TMP/tool.log" \
+    '^osv-scanner scan --format=json --all-packages --lockfile=package-lock.json --config=osv-scanner.toml$'
+}
+
+lockfile_churn_errors() {
+  reset_case
+  jq '.packages["node_modules/ms"].version = "2.1.4"' "$RFIX/lock-after.json" >"$TMP/churn.json"
+  NPM_AFTER=$TMP/churn.json
+  remediate "$CRAFT"
+  check 'lockfile churn: exit 1' "$rc" 1
+  case $out in *'error: lockfile diff of package-lock.json: osv_lockfile_diff: node_modules/ms: changed'*) ok 'lockfile churn: names the entry' ;;
+    *) not_ok "lockfile churn: $out" ;; esac
+  lacks 'lockfile churn: no writes' "$TMP/gh.log" "$WRITES"
+}
+
+scan_failure_is_error() {
+  reset_case
+  OSV_RC=2
+  remediate "$CRAFT"
+  check 'scan exit 2: exit 1' "$rc" 1
+  action 'scan exit 2: error, never clean' 'error: scan of package-lock.json failed (osv-scanner exit 2): internal error'
+  lacks 'scan exit 2: no writes' "$TMP/gh.log" "$WRITES"
+  reset_case
+  OSV_GARBAGE=1
+  remediate "$CRAFT"
+  check 'scan without JSON: exit 1' "$rc" 1
+  action 'scan without JSON: error' 'error: scan of package-lock.json wrote no valid JSON'
+}
+
+registry_failure_is_error() {
+  reset_case
+  NPM_AFTER=
+  NPM_VIEW_FAIL=1
+  remediate "$CRAFT"
+  check 'registry failure: exit 1' "$rc" 1
+  action 'registry failure: error after the issue' 'error: registry error for cross-spawn; issue #77'
+  has 'registry failure: issue says so' "$TMP/gh.bodies" 'clear date unknown \(registry error\)'
+}
+
+toolchain_mismatch_errors() {
+  reset_case
+  NODE_VERSION=v22.3.0
+  remediate "$CRAFT"
+  check 'node mismatch: exit 1' "$rc" 1
+  action 'node mismatch: error' 'error: toolchain: node v22.3.0, repo declares 24'
+  lacks 'node mismatch: nothing scanned' "$TMP/tool.log" '^osv-scanner'
+  reset_case pnpm
+  PNPM_VERSION=10.0.0
+  remediate "$PATHFINDER"
+  check 'pnpm mismatch: exit 1' "$rc" 1
+  action 'pnpm mismatch: error' 'error: toolchain: pnpm 10.0.0, repo declares 10.34.5'
+}
+
+# open_pr_with_blob SHA: a labelled open PR #12 whose package-lock.json is SHA.
+open_pr_with_blob() {
+  respond open '[{"number":12,"pull_request":{"merged_at":null}}]'
+  respond pull12 '{"number":12,"head":{"ref":"fleet/osv-remediation-20261202","sha":"bbb222"},"base":{"ref":"main"}}'
+  respond blob12 "{\"sha\":\"$1\"}"
+  route GET 'repos/windwardline/craft/issues?labels=osv-remediation&state=open*' 200 open
+  route GET 'repos/windwardline/craft/pulls/12' 200 pull12
+  route GET 'repos/windwardline/craft/contents/package-lock.json?ref=bbb222' 200 blob12
+}
+
+identical_open_pr_untouched() {
+  reset_case
+  open_pr_with_blob "$(git hash-object "$RFIX/lock-after.json")"
+  remediate "$CRAFT"
+  check 'identical open PR: exit 0' "$rc" 0
+  action 'identical open PR: unchanged' 'unchanged pr #12'
+  lacks 'identical open PR: no writes' "$TMP/gh.log" "$WRITES"
+  check 'identical open PR: nothing pushed' "$(remote_branches craft)" 'main throwaway '
+}
+
+different_open_pr_superseded() {
+  reset_case
+  open_pr_with_blob 0000000000000000000000000000000000000000
+  remediate "$CRAFT"
+  check 'different open PR: exit 0' "$rc" 0
+  action 'different open PR: new PR' 'pr #90'
+  has 'different open PR: comment says superseded by #90' "$TMP/gh.bodies" 'superseded by #90'
+  has 'different open PR: old PR closed' "$TMP/gh.log" '^api PATCH repos/windwardline/craft/pulls/12$'
+  has 'different open PR: old branch deleted' "$TMP/gh.log" \
+    '^api DELETE repos/windwardline/craft/git/refs/heads/fleet/osv-remediation-20261202$'
+}
+
+closed_pr_same_content_not_recreated() {
+  reset_case
+  local at
+  at=$(jq -nr --argjson t $((NOW - DAY)) '$t | todate')
+  respond closed "[{\"number\":11,\"closed_at\":\"$at\",\"pull_request\":{\"merged_at\":null}},{\"number\":10,\"closed_at\":\"$at\",\"pull_request\":{\"merged_at\":\"$at\"}}]"
+  respond pull11 '{"number":11,"head":{"ref":"fleet/osv-remediation-20261202","sha":"ccc333"},"base":{"ref":"main"}}'
+  respond blob11 "{\"sha\":\"$(git hash-object "$RFIX/lock-after.json")\"}"
+  route GET 'repos/windwardline/craft/issues?labels=osv-remediation&state=closed*' 200 closed
+  route GET 'repos/windwardline/craft/pulls/11' 200 pull11
+  route GET 'repos/windwardline/craft/contents/package-lock.json?ref=ccc333' 200 blob11
+  remediate "$CRAFT"
+  check 'closed PR, same content: exit 0' "$rc" 0
+  action 'closed PR, same content: not recreated' 'unchanged pr #11 (closed)'
+  lacks 'closed PR, same content: no writes, nothing reopened' "$TMP/gh.log" "$WRITES"
+  lacks 'closed PR, same content: a merged PR is not a candidate' "$TMP/gh.log" 'pulls/10$'
+  check 'closed PR, same content: nothing pushed' "$(remote_branches craft)" 'main throwaway '
+}
+
+dependabot_lockfile_pr_disarmed() {
+  reset_case
+  respond prs '[{"number":55,"user":{"login":"dependabot[bot]"},"auto_merge":{"merge_method":"squash"},"base":{"ref":"main"}},{"number":56,"user":{"login":"dependabot[bot]"},"auto_merge":{"merge_method":"squash"},"base":{"ref":"main"}},{"number":57,"user":{"login":"someone"},"auto_merge":{"merge_method":"squash"},"base":{"ref":"main"}}]'
+  respond files55 '[{"filename":"package.json"},{"filename":"package-lock.json"}]'
+  respond files56 '[{"filename":".github/workflows/ci.yml"}]'
+  route GET 'repos/windwardline/craft/pulls?state=open*' 200 prs
+  route GET 'repos/windwardline/craft/pulls/55/files*' 200 files55
+  route GET 'repos/windwardline/craft/pulls/56/files*' 200 files56
+  remediate "$CRAFT"
+  check 'dependabot: exit 0' "$rc" 0
+  has 'dependabot: lockfile PR disarmed' "$TMP/gh.log" '^pr merge 55 -R windwardline/craft --disable-auto$'
+  has 'dependabot: and told why' "$TMP/gh.log" '^api POST repos/windwardline/craft/issues/55/comments$'
+  lacks 'dependabot: a PR without the lockfile stays armed' "$TMP/gh.log" '^pr merge 56|issues/56/'
+  lacks 'dependabot: a person'"'"'s PR is never read' "$TMP/gh.log" '/57'
+}
+
+alert_403_says_not_checked() {
+  reset_case
+  route GET 'repos/windwardline/craft/dependabot/alerts*' 403 none
+  remediate "$CRAFT"
+  check 'alert 403: exit 0' "$rc" 0
+  has 'alert 403: not checked (no permission)' "$TMP/gh.bodies" '\| not checked \(no permission\) \|'
+  lacks 'alert 403: never "no alert"' "$TMP/gh.bodies" 'no alert'
+}
+
+dry_run_writes_nothing() {
+  reset_case
+  respond open '[{"number":13}]'
+  route GET 'repos/windwardline/craft/issues?labels=osv-remediation&state=open*' 200 open
+  route GET 'repos/windwardline/craft/labels/osv-remediation' 404 none
+  remediate "$CRAFT" --dry-run
+  check 'dry run: exit 0' "$rc" 0
+  action 'dry run: action' 'pr (dry run)'
+  lacks 'dry run: no gh write verbs' "$TMP/gh.log" "$WRITES"
+  check 'dry run: nothing pushed' "$(remote_branches craft)" 'main throwaway '
+  case $err in *"would: push $BRANCH"*'would: open PR'*'would: arm auto-merge'*) ok 'dry run: prints each write it would make' ;;
+    *) not_ok "dry run: would-lines missing: $err" ;; esac
+}
+
+ref_run_never_arms_automerge() {
+  reset_case
+  remediate "$CRAFT" --ref throwaway
+  check 'ref run: exit 0' "$rc" 0
+  has 'ref run: PR based on the ref' "$TMP/gh.bodies" '"base":"throwaway"'
+  lacks 'ref run: auto-merge never armed' "$TMP/gh.log" '^pr merge'
+  case $err in *'would: arm auto-merge (base is not the default branch)'*) ok 'ref run: says why it did not arm' ;;
+    *) not_ok "ref run: no note: $err" ;; esac
+}
+
+token_never_printed() {
+  reset_case
+  route GET 'repos/windwardline/craft/issues?labels=osv-remediation&state=open*' leak none
+  OSV_BEFORE=$RFIX/osv-after.json
+  remediate "$CRAFT"
+  check 'token: a failing read is an error' "$rc" 1
+  case "$out$err" in
+    *"$TOKEN"*) not_ok 'token: scrubbed from captured error text' ;;
+    *'upstream said ***'*) ok 'token: scrubbed from captured error text' ;;
+    *) not_ok "token: error text missing: $out" ;;
+  esac
+}
+
+# run_mutant CASE SCRIPT: run CASE against SCRIPT with its output hidden and
+# its results kept out of the totals; sets mutant_failures.
+run_mutant() {
+  local p=$passes f=$failures saved=$SWEEP
+  SWEEP=$2
+  "$1" >"$TMP/mutant.out"
+  SWEEP=$saved
+  mutant_failures=$((failures - f))
+  passes=$p
+  failures=$f
+}
+
+# copy_scripts DIR: a private copy of scripts/ for a mutant.
+copy_scripts() { rm -rf "$1"; mkdir -p "$1"; cp -R "$ROOT/scripts/." "$1/"; }
+
+# Mutation (a): without the lockfile-only check the manifest case opens a PR.
+mutation_lockfile_only_check() {
+  local m=$TMP/mut-a before after
+  copy_scripts "$m"
+  before=$(grep -c 'fail "touched' "$m/osv-remediate.sh")
+  sed -i.bak '/fail "touched/d' "$m/osv-remediate.sh"
+  after=$(grep -c 'fail "touched' "$m/osv-remediate.sh")
+  if [ "$before" -ne 1 ] || [ "$after" -ne 0 ]; then
+    not_ok "mutation (a) did not land: $before before, $after after"
+    return
+  fi
+  run_mutant manifest_touch_errors "$m/osv-remediate.sh"
+  if [ "$mutant_failures" -gt 0 ] && grep -q '^api POST repos/windwardline/craft/pulls$' "$TMP/gh.log"; then
+    ok 'mutation (a): without the lockfile-only check the manifest case opens a PR, and is caught'
+  else
+    not_ok "mutation (a) survived: $mutant_failures failures; gh log: $(cat "$TMP/gh.log")"
+  fi
+}
+
+# Mutation (b): a discover that returns [] and exits 0 is caught.
+mutation_empty_population() {
+  local m=$TMP/mut-b
+  copy_scripts "$m"
+  sed -i.bak 's/^discover() {$/discover() { printf "[]\\n"; return 0  # MUTANT/' "$m/osv-remediate.sh"
+  if [ "$(grep -c '# MUTANT' "$m/osv-remediate.sh")" -ne 1 ]; then
+    not_ok 'mutation (b) did not land'
+    return
+  fi
+  run_mutant empty_population_fails "$m/osv-remediate.sh"
+  if [ "$mutant_failures" -gt 0 ]; then
+    ok 'mutation (b): a discover returning [] is caught by empty_population_fails'
+  else
+    not_ok 'mutation (b) survived'
+  fi
 }
 
 
@@ -329,6 +879,27 @@ no_declared_node_major_errors
 tree_fetch_failure_is_not_skipped
 installation_listing_failure_fails
 dispatcher_usage
+clean_closes_stale_pr_and_issue
+fixable_opens_one_pr_and_arms_automerge
+unfixable_files_issue_no_pr
+soak_files_issue_with_clear_date
+outside_range_files_issue
+manifest_touch_errors
+lockfile_churn_errors
+scan_uses_repo_config
+scan_failure_is_error
+registry_failure_is_error
+toolchain_mismatch_errors
+identical_open_pr_untouched
+different_open_pr_superseded
+closed_pr_same_content_not_recreated
+dependabot_lockfile_pr_disarmed
+alert_403_says_not_checked
+dry_run_writes_nothing
+ref_run_never_arms_automerge
+token_never_printed
+mutation_lockfile_only_check
+mutation_empty_population
 "
 
 for c in $CASES; do "$c"; done

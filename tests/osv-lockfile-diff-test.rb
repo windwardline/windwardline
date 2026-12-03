@@ -1,0 +1,192 @@
+# frozen_string_literal: true
+
+# Tests for scripts/osv_lockfile_diff.rb, driven through its CLI so the closing
+# mutation runs the same way the real script does.
+
+require "fileutils"
+require "json"
+require "minitest/autorun"
+require "open3"
+require "tmpdir"
+
+Encoding.default_external = Encoding::UTF_8
+
+class OsvLockfileDiffTest < Minitest::Test
+  SCRIPT = File.expand_path("../scripts/osv_lockfile_diff.rb", __dir__)
+  GUARD = /^\s*offences << .*lockfileVersion.*\n/
+
+  NPM_BEFORE = {
+    "name" => "craft", "version" => "1.0.0", "lockfileVersion" => 3, "requires" => true,
+    "packages" => {
+      "" => {"name" => "craft", "version" => "1.0.0", "dependencies" => {"cross-spawn" => "^7.0.0", "ms" => "^2.1.0"}},
+      "node_modules/cross-spawn" => {"version" => "7.0.6", "integrity" => "sha512-a", "dependencies" => {"path-key" => "^3.1.0"}},
+      "node_modules/path-key" => {"version" => "3.1.1", "integrity" => "sha512-b"},
+      "node_modules/ms" => {"version" => "2.1.3", "integrity" => "sha512-c"}
+    }
+  }.freeze
+
+  PNPM_BEFORE = <<~YAML
+    lockfileVersion: '9.0'
+
+    settings:
+      autoInstallPeers: true
+
+    importers:
+      .:
+        dependencies:
+          cross-spawn:
+            specifier: ^7.0.0
+            version: 7.0.6
+          ms:
+            specifier: ^2.1.0
+            version: 2.1.3
+
+    packages:
+      cross-spawn@7.0.6:
+        resolution: {integrity: sha512-a}
+      path-key@3.1.1:
+        resolution: {integrity: sha512-b}
+      ms@2.1.3:
+        resolution: {integrity: sha512-c}
+
+    snapshots:
+      cross-spawn@7.0.6:
+        dependencies:
+          path-key: 3.1.1
+      path-key@3.1.1: {}
+      ms@2.1.3: {}
+  YAML
+
+  def setup
+    @dir = Dir.mktmpdir("osv-lockfile-diff")
+  end
+
+  def teardown
+    FileUtils.rm_rf(@dir)
+  end
+
+  def npm_after
+    JSON.parse(JSON.generate(NPM_BEFORE)).tap do |lock|
+      lock["packages"]["node_modules/cross-spawn"] =
+        {"version" => "7.1.0", "integrity" => "sha512-d", "dependencies" => {"path-key" => "^3.1.0", "which" => "^2.0.1"}}
+      lock["packages"]["node_modules/which"] = {"version" => "2.0.2", "integrity" => "sha512-e", "dependencies" => {"isexe" => "^2.0.0"}}
+      lock["packages"]["node_modules/isexe"] = {"version" => "2.0.0", "integrity" => "sha512-f"}
+    end
+  end
+
+  def pnpm_after
+    PNPM_BEFORE
+      .sub("version: 7.0.6", "version: 7.1.0")
+      .sub("  cross-spawn@7.0.6:\n    resolution: {integrity: sha512-a}",
+           "  cross-spawn@7.1.0:\n    resolution: {integrity: sha512-d}\n  which@2.0.2:\n    resolution: {integrity: sha512-e}")
+      .sub("  cross-spawn@7.0.6:\n    dependencies:\n      path-key: 3.1.1",
+           "  cross-spawn@7.1.0:\n    dependencies:\n      path-key: 3.1.1\n      which: 2.0.2\n  which@2.0.2: {}")
+  end
+
+  def write(name, content)
+    path = File.join(@dir, name)
+    File.write(path, content.is_a?(String) ? content : "#{JSON.pretty_generate(content)}\n")
+    path
+  end
+
+  # run KIND BEFORE AFTER ALLOW [SCRIPT] -> [stdout+stderr, exit status]
+  def run_diff(kind, before, after, allow, script = SCRIPT)
+    ext = kind == "npm" ? "json" : "yaml"
+    out, status = Open3.capture2e("ruby", script, "--kind", kind,
+                                  "--before", write("before.#{ext}", before),
+                                  "--after", write("after.#{ext}", after), "--allow", allow)
+    [out, status.exitstatus]
+  end
+
+  def assert_passes(result)
+    assert_equal 0, result[1], result[0]
+  end
+
+  def assert_offends(result, *names)
+    assert_equal 1, result[1], result[0]
+    names.each { |n| assert_includes result[0], n }
+  end
+
+  def test_npm_named_package_bump_passes
+    lock = JSON.parse(JSON.generate(NPM_BEFORE))
+    lock["packages"]["node_modules/cross-spawn"]["version"] = "7.1.0"
+    assert_passes run_diff("npm", NPM_BEFORE, lock, "cross-spawn")
+  end
+
+  def test_npm_new_transitive_of_named_package_passes
+    assert_passes run_diff("npm", NPM_BEFORE, npm_after, "cross-spawn")
+  end
+
+  def test_npm_unrelated_change_fails_naming_it
+    lock = npm_after
+    lock["packages"]["node_modules/ms"]["version"] = "2.1.4"
+    assert_offends run_diff("npm", NPM_BEFORE, lock, "cross-spawn"), "node_modules/ms"
+  end
+
+  def test_npm_existing_transitive_change_is_not_newly_pulled_in
+    lock = npm_after
+    lock["packages"]["node_modules/path-key"]["version"] = "3.1.2"
+    assert_offends run_diff("npm", NPM_BEFORE, lock, "cross-spawn"), "node_modules/path-key"
+  end
+
+  def test_npm_added_package_nobody_named_fails
+    lock = JSON.parse(JSON.generate(NPM_BEFORE))
+    lock["packages"]["node_modules/left-pad"] = {"version" => "1.3.0"}
+    assert_offends run_diff("npm", NPM_BEFORE, lock, "cross-spawn"), "node_modules/left-pad"
+  end
+
+  def test_npm_root_entry_change_fails
+    lock = JSON.parse(JSON.generate(NPM_BEFORE))
+    lock["packages"][""]["dependencies"]["left-pad"] = "^1.3.0"
+    assert_offends run_diff("npm", NPM_BEFORE, lock, "cross-spawn"), "<root>"
+  end
+
+  def test_npm_lockfile_version_change_fails
+    lock = JSON.parse(JSON.generate(NPM_BEFORE)).merge("lockfileVersion" => 2)
+    assert_offends run_diff("npm", NPM_BEFORE, lock, "cross-spawn"), "lockfileVersion"
+  end
+
+  def test_pnpm_named_bump_with_new_transitive_passes
+    assert_passes run_diff("pnpm", PNPM_BEFORE, pnpm_after, "cross-spawn")
+  end
+
+  def test_pnpm_unrelated_packages_and_snapshots_changes_fail
+    after = pnpm_after.sub("ms@2.1.3:\n    resolution: {integrity: sha512-c}", "ms@2.1.4:\n    resolution: {integrity: sha512-g}")
+                      .sub("  ms@2.1.3: {}", "  ms@2.1.4: {}")
+    assert_offends run_diff("pnpm", PNPM_BEFORE, after, "cross-spawn"), "packages/ms@2.1.4", "snapshots/ms@2.1.4"
+  end
+
+  def test_pnpm_unrelated_importer_change_fails
+    after = pnpm_after.sub("version: 2.1.3", "version: 2.1.4")
+    assert_offends run_diff("pnpm", PNPM_BEFORE, after, "cross-spawn"), "importers/./dependencies/ms"
+  end
+
+  def test_pnpm_settings_change_fails
+    after = pnpm_after.sub("autoInstallPeers: true", "autoInstallPeers: false")
+    assert_offends run_diff("pnpm", PNPM_BEFORE, after, "cross-spawn"), "settings"
+  end
+
+  def test_pnpm_lockfile_version_change_fails
+    assert_offends run_diff("pnpm", PNPM_BEFORE, pnpm_after.sub("'9.0'", "'6.0'"), "cross-spawn"), "lockfileVersion"
+  end
+
+  def test_unreadable_input_is_usage_error_not_pass
+    out, status = Open3.capture2e("ruby", SCRIPT, "--kind", "npm", "--before", write("b.json", "{"),
+                                  "--after", write("a.json", NPM_BEFORE), "--allow", "x")
+    assert_equal 2, status.exitstatus, out
+    out, status = Open3.capture2e("ruby", SCRIPT, "--kind", "yarn", "--before", "x", "--after", "y", "--allow", "x")
+    assert_equal 2, status.exitstatus, out
+  end
+
+  # Mutation: without the lockfileVersion comparison, a 3 -> 2 rewrite would
+  # pass. Confirm the mutation landed before its result counts.
+  def test_mutation_without_lockfile_version_guard_passes_wrongly
+    source = File.read(SCRIPT)
+    assert_equal 1, source.scan(GUARD).length, "guard line not found exactly once"
+    mutant = File.join(@dir, "mutant.rb")
+    File.write(mutant, source.sub(GUARD, ""))
+    assert_equal 0, File.read(mutant).scan(/lockfileVersion.*!=|!=.*lockfileVersion/).length, "mutation did not land"
+    lock = JSON.parse(JSON.generate(NPM_BEFORE)).merge("lockfileVersion" => 2)
+    assert_passes run_diff("npm", NPM_BEFORE, lock, "cross-spawn", mutant)
+  end
+end

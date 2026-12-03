@@ -36,6 +36,7 @@ gate: bash tests/scratch-clone-test.sh
 gate: bash tests/lockfiles-jq-test.sh
 gate: bash tests/osv-remediate-test.sh
 gate: ruby tests/osv-node-major-test.rb
+gate: ruby tests/osv-lockfile-diff-test.rb
 gate: git diff --check
 release: bash tests/fleet-conformance-test.sh
 cadence: bash scripts/fleet-conformance.sh

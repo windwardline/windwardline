@@ -5,16 +5,29 @@
 #       Print a JSON array, one object per fleet repo that has a lockfile:
 #       {repo, default_branch, lockfiles, node_major, package_manager}.
 #       Needs an App installation token in GH_TOKEN (gh api /installation/repositories).
-#   osv-remediate.sh remediate --target JSON
-#       Not implemented yet.
+#   osv-remediate.sh remediate --target JSON [--dry-run] [--ref REF] [--now EPOCH]
+#       Act on one discover object: scan its lockfiles, then report it clean,
+#       file an issue, or open one lockfile-only PR (the spec's "Per
+#       repository"). Prints one line on stdout,
+#       repo<TAB>lockfiles<TAB>packages<TAB>findings<TAB>action, with action
+#       clean | pr #N | issue #N | unchanged pr #N | error: REASON; progress and
+#       `would:` lines go to stderr. Exit 0 except on error. Needs GH_TOKEN and
+#       the repo's toolchain (node, npm or pnpm, osv-scanner) on PATH.
 set -euo pipefail
 
 here=$(cd "$(dirname "$(readlink -f "$0" 2>/dev/null || echo "$0")")" && pwd)
 LIB="$here/lib"
 NODE_MAJOR_HELPER="$here/osv_node_major.rb"
+DIFF_HELPER="$here/osv_lockfile_diff.rb"
+OWNER=windwardline
+LABEL=osv-remediation
+SOAK=604800
 
 die() { printf 'osv-remediate: %s\n' "$*" >&2; exit 1; }
-usage() { printf 'usage: osv-remediate.sh discover [--repo NAME] | remediate --target JSON\n' >&2; exit 2; }
+usage() {
+  printf 'usage: osv-remediate.sh discover [--repo NAME] | remediate --target JSON [--dry-run] [--ref REF] [--now EPOCH]\n' >&2
+  exit 2
+}
 
 # api_raw PATH: GET a file's raw contents; failure text lands in $api_err.
 api_raw() {
@@ -103,11 +116,477 @@ discover() {
   printf '%s\n' "$results"
 }
 
+# ---- remediate --------------------------------------------------------------
+
+# Summary-line state; `-` until known.
+r_repo=- r_locks=- r_pkgs=- r_findings=- summarized=0 work='' dry=0
+
+# scrub TEXT: the token never leaves this process; one line, bounded.
+scrub() {
+  local s=$1
+  if [ -n "${GH_TOKEN:-}" ]; then s=${s//"$GH_TOKEN"/***}; fi
+  s=${s//$'\n'/ }
+  s=${s%"${s##*[![:space:]]}"}
+  printf '%s' "${s:0:400}"
+}
+summary() { printf '%s\t%s\t%s\t%s\t%s\n' "$r_repo" "$r_locks" "$r_pkgs" "$r_findings" "$1"; summarized=1; }
+finish() { summary "$1"; exit 0; }
+fail() { summary "error: $(scrub "$1")"; exit 1; }
+note() { printf 'osv-remediate: %s\n' "$(scrub "$*")" >&2; }
+on_exit() {
+  local rc=$?
+  if [ -n "$work" ]; then rm -rf "$work"; fi
+  if [ "$summarized" = 0 ]; then summary "error: unexpected failure (exit $rc)"; exit 1; fi
+}
+
+iso() { jq -nr --argjson t "$1" '$t | todate'; }
+day() { jq -nr --argjson t "$1" '$t | strftime("%Y-%m-%d")'; }
+
+# get ENDPOINT [GH ARGS...]: a read; the body on stdout, failure text in api_err.
+get() { gh api "$1" "${@:2}" 2>"$work/api.err" </dev/null; }
+api_err() { cat "$work/api.err"; }
+
+# write DESC CMD...: a network write. Under --dry-run it only prints `would:`.
+write() {
+  local desc=$1
+  shift
+  if [ "$dry" = 1 ]; then
+    printf 'would: %s\n' "$(scrub "$desc")" >&2
+    return 0
+  fi
+  note "$desc"
+  "$@" >"$work/write.out" 2>"$work/write.err" </dev/null || fail "$desc failed: $(cat "$work/write.err")"
+}
+
+# ghw DESC METHOD ENDPOINT [JSON]: a gh api write.
+ghw() {
+  if [ $# -ge 4 ]; then
+    printf '%s' "$4" >"$work/req.json"
+    write "$1" gh api -X "$2" "$3" --input "$work/req.json"
+  else
+    write "$1" gh api -X "$2" "$3"
+  fi
+}
+
+# take_number WHAT: `created` becomes "#N" from the last write, or "(dry run)".
+take_number() {
+  if [ "$dry" = 1 ]; then
+    created='(dry run)'
+    return 0
+  fi
+  created=$(jq -r '.number // empty' "$work/write.out" 2>/dev/null) || created=
+  case $created in '' | *[!0-9]*) fail "$1 returned no number" ;; esac
+  created="#$created"
+}
+
+comment() { ghw "comment on #$1" POST "repos/$full/issues/$1/comments" "$(jq -nc --arg b "$2" '{body: $b}')"; }
+
+ensure_label() {
+  if get "repos/$full/labels/$LABEL" >/dev/null; then return 0; fi
+  case $(api_err) in
+    *'HTTP 404'*) ;;
+    *) fail "could not read label $LABEL: $(api_err)" ;;
+  esac
+  ghw "create label $LABEL" POST "repos/$full/labels" \
+    "$(jq -nc --arg n "$LABEL" '{name: $n, color: "d93f0b", description: "Opened by the fleet OSV remediation sweeper"}')"
+}
+
+# pr_heads NUMBERS...: `heads` becomes [{number, ref, sha}] for those PRs whose
+# base is $base. A ref run never touches PRs against another branch.
+pr_heads() {
+  local n pr
+  heads='[]'
+  for n in "$@"; do
+    pr=$(get "repos/$full/pulls/$n") || fail "could not read PR #$n: $(api_err)"
+    heads=$(jq -c --arg b "$base" --argjson acc "$heads" \
+      'if .base.ref == $b then $acc + [{number, ref: .head.ref, sha: .head.sha}] else $acc end' <<<"$pr") ||
+      fail "PR #$n is not valid JSON"
+  done
+}
+
+# close_prs HEADS MESSAGE: comment, close, and delete the branch of each PR.
+close_prs() {
+  local i len num ref
+  len=$(jq length <<<"$1")
+  for ((i = 0; i < len; i++)); do
+    num=$(jq -r ".[$i].number" <<<"$1")
+    ref=$(jq -r ".[$i].ref" <<<"$1")
+    comment "$num" "$2"
+    ghw "close PR #$num" PATCH "repos/$full/pulls/$num" '{"state":"closed"}'
+    ghw "delete branch $ref" DELETE "repos/$full/git/refs/heads/$ref"
+  done
+}
+
+# scan OUT: scan every lockfile into one osv-scanner JSON document at OUT, with
+# each result's source.path the repo-relative lockfile path.
+scan() {
+  local p rc vulns cfg=()
+  if [ -f "$clone/osv-scanner.toml" ]; then cfg=(--config=osv-scanner.toml); fi
+  : >"$work/scan.parts"
+  for p in "${locks[@]}"; do
+    rc=0
+    (cd "$clone" && osv-scanner scan --format=json --all-packages --lockfile="$p" "${cfg[@]}") \
+      >"$work/scan.json" 2>"$work/scan.err" </dev/null || rc=$?
+    case $rc in
+      0 | 1) ;;
+      *) fail "scan of $p failed (osv-scanner exit $rc): $(tail -c 300 "$work/scan.err")" ;;
+    esac
+    vulns=$(jq -e '.results | if type == "array" then [.[].packages[]? | select((.vulnerabilities // []) | length > 0)] | length else error end' \
+      "$work/scan.json" 2>/dev/null) || fail "scan of $p wrote no valid JSON"
+    if { [ "$rc" = 1 ] && [ "$vulns" = 0 ]; } || { [ "$rc" = 0 ] && [ "$vulns" != 0 ]; }; then
+      fail "scan of $p: osv-scanner exit $rc disagrees with its JSON ($vulns vulnerable packages)"
+    fi
+    jq -c --arg p "$p" '.results | map(.source.path = $p)' "$work/scan.json" >>"$work/scan.parts" ||
+      fail "scan of $p: could not read its results"
+  done
+  jq -s -c '{results: add}' "$work/scan.parts" >"$1" || fail "could not merge the scan results"
+}
+
+# classify SCAN OUT: osv-findings.jq over a merged scan.
+classify() {
+  jq -L "$LIB" -c -f "$LIB/osv-findings.jq" "$1" >"$2" 2>"$work/jq.err" ||
+    fail "could not classify the scan: $(cat "$work/jq.err")"
+}
+
+# write_issue ROWS: open or update the labelled issue; `issue_ref` is "#N".
+# ROWS is [{ids, package, version, lockfiles, reason}].
+write_issue() {
+  local n title body existing
+  n=$(jq length <<<"$1")
+  title="OSV remediation: $n finding(s) need a person"
+  body=$(jq -r --arg base "$base" --arg at "$(iso "$now")" '
+    "The fleet OSV sweeper cannot fix these findings on `\($base)` with a lockfile-only PR.\n\n"
+    + "| Advisory | Package | Version | Lockfiles | Reason |\n|---|---|---|---|---|\n"
+    + (map("| \(.ids | join(", ")) | \(.package) | \(.version) | \(.lockfiles | join(", ")) | \(.reason) |") | join("\n"))
+    + "\n\nScanned \($at). Each run rewrites this issue; the first clean scan of `\($base)` closes it."' <<<"$1") ||
+    fail "could not build the issue body"
+  ensure_label
+  existing=$(jq -r 'first(.[]) // empty' <<<"$open_issues")
+  if [ -n "$existing" ]; then
+    ghw "update issue #$existing" PATCH "repos/$full/issues/$existing" \
+      "$(jq -nc --arg t "$title" --arg b "$body" '{title: $t, body: $b}')"
+    issue_ref="#$existing"
+  else
+    ghw "open issue: $title" POST "repos/$full/issues" \
+      "$(jq -nc --arg t "$title" --arg b "$body" --arg l "$LABEL" '{title: $t, body: $b, labels: [$l]}')"
+    take_number "issue creation"
+    issue_ref=$created
+  fi
+}
+
+# soak_reason PACKAGE FIXED: `reason` for a fix the update did not reach. A
+# registry failure is named in the reason and recorded in registry_failed.
+soak_reason() {
+  local times published epoch
+  if ! times=$(cd "$clone" && npm view "$1" time --json 2>"$work/npm.err" </dev/null); then
+    note "npm view $1 failed: $(cat "$work/npm.err")"
+    reason='clear date unknown (registry error)'
+    registry_failed+=" $1"
+    return 0
+  fi
+  if ! published=$(jq -er --arg v "$2" '.[$v] | strings' <<<"$times" 2>/dev/null) ||
+    ! epoch=$(jq -n --arg t "$published" '$t | sub("\\.[0-9]+Z$"; "Z") | fromdate' 2>/dev/null); then
+    note "registry has no readable publish time for $1@$2"
+    reason='clear date unknown (registry error)'
+    registry_failed+=" $1"
+    return 0
+  fi
+  if [ $((epoch + SOAK)) -gt "$now" ]; then
+    reason="in 7-day soak until $(day $((epoch + SOAK)))"
+  else
+    reason='fix outside the declared range'
+  fi
+}
+
+# disarm_dependabot OURS: turn auto-merge off on every open Dependabot PR into
+# $base that touches a scanned lockfile, and say why (spec: two auto-merged
+# lockfile rewrites from one base corrupted pathfinder's lockfile on 2026-09-21).
+disarm_dependabot() {
+  local list n files p touches armed
+  list=$(get "repos/$full/pulls?state=open&per_page=100" --paginate \
+    --jq '.[] | {number, login: .user.login, base: .base.ref, armed: (.auto_merge != null)}') ||
+    fail "could not list open PRs: $(api_err)"
+  list=$(printf '%s' "$list" | jq -s -c --arg b "$base" 'map(select(.login == "dependabot[bot]" and .base == $b))') ||
+    fail "could not read the open PR list"
+  for n in $(jq -r '.[].number' <<<"$list"); do
+    files=$(get "repos/$full/pulls/$n/files?per_page=100" --paginate --jq '.[].filename') ||
+      fail "could not list the files of #$n: $(api_err)"
+    touches=
+    for p in "${locks[@]}"; do
+      case $'\n'"$files"$'\n' in *$'\n'"$p"$'\n'*) touches=1 ;; esac
+    done
+    # Only a PR that rewrites a scanned lockfile can collide with ours.
+    [ -n "$touches" ] || continue
+    armed=$(jq -r --argjson n "$n" '.[] | select(.number == $n) | .armed' <<<"$list")
+    if [ "$armed" != true ]; then
+      note "#$n touches a scanned lockfile; auto-merge is not armed"
+      continue
+    fi
+    write "disarm auto-merge on #$n" gh pr merge "$n" -R "$full" --disable-auto
+    comment "$n" "Auto-merge disabled: $1 from the fleet OSV sweeper rewrites the same lockfile, and two lockfile rewrites merged from one base corrupt it. The auto-merge lane re-arms this PR on Dependabot's next push."
+  done
+}
+
+# pr_body: `body` becomes the remediation PR's body, from the scans before and after.
+pr_body() {
+  local pkg enc found text alerts='{}'
+  for pkg in $(jq -r '[.fixable[].package] | unique | .[]' "$work/findings.json"); do
+    enc=$(jq -rn --arg p "$pkg" '$p | @uri')
+    if found=$(get "repos/$full/dependabot/alerts?package=$enc&state=open&per_page=100" --paginate --jq '.[] | "#\(.number)"'); then
+      if [ -z "$found" ]; then text='no alert'; else text="open: ${found//$'\n'/, }"; fi
+    else
+      case $(api_err) in
+        *'HTTP 403'*) text='not checked (no permission)' ;;
+        *) fail "could not read Dependabot alerts for $pkg: $(api_err)" ;;
+      esac
+    fi
+    alerts=$(jq -c --arg p "$pkg" --arg t "$text" '. + {($p): $t}' <<<"$alerts")
+  done
+  body=$(jq -r --slurpfile B "$work/before.json" --slurpfile A "$work/after.json" --argjson alerts "$alerts" \
+    --arg kind "$kind" --arg before "$before_iso" --argjson nlocks "${#locks[@]}" '
+    def vers($scan; $pkg; $locks):
+      [$scan.results[] | select(.source.path as $s | $locks | index($s)) | .packages[]?
+       | select(.package.name == $pkg) | .package.version] | unique;
+    [ .fixable[] as $f | $f.ids[] as $id
+      | (vers($A[0]; $f.package; $f.lockfiles) - vers($B[0]; $f.package; $f.lockfiles)) as $new
+      | "| \($id) | \($f.package) | \($f.version) → \(if $new == [] then "removed" else ($new | join(", ")) end) | \($f.lockfiles | join(", ")) | \($alerts[$f.package]) |" ] as $rows
+    | "Updates only the packages these OSV advisories name, in the lockfile alone.\n\n"
+      + "| Advisory | Package | Before → after | Lockfiles | Dependabot alert |\n|---|---|---|---|---|\n"
+      + ($rows | join("\n"))
+      + "\n\nScanner before: \(.count) finding(s) across \($nlocks) lockfile(s).\nScanner after: none.\n\n"
+      + (if $kind == "npm" then "Soak: no version published after \($before) was eligible."
+         else "Soak: the repository'"'"'s own `minimumReleaseAge` applied." end)
+      + "\n\nOpened by the fleet OSV remediation sweeper."' "$work/findings.json") || fail "could not build the PR body"
+}
+
+remediate() {
+  local target='' ref='' default_branch node_major pm lockjson p
+  while [ $# -gt 0 ]; do
+    case $1 in
+      --target) [ $# -ge 2 ] || usage; target=$2; shift 2 ;;
+      --ref) [ $# -ge 2 ] || usage; ref=$2; shift 2 ;;
+      --now) [ $# -ge 2 ] || usage; now=$2; shift 2 ;;
+      --dry-run) dry=1; shift ;;
+      *) usage ;;
+    esac
+  done
+  [ -n "$target" ] || usage
+  now=${now:-$(date +%s)}
+  case $now in '' | *[!0-9]*) usage ;; esac
+
+  repo=$(jq -er '.repo | strings | select(test("^[A-Za-z0-9._-]+$"))' <<<"$target" 2>/dev/null) ||
+    die "--target has no usable repo"
+  default_branch=$(jq -er '.default_branch | strings' <<<"$target" 2>/dev/null) || die "$repo: --target has no default_branch"
+  node_major=$(jq -er '.node_major | strings' <<<"$target" 2>/dev/null) || die "$repo: --target has no node_major"
+  pm=$(jq -er '.package_manager | strings' <<<"$target" 2>/dev/null) || die "$repo: --target has no package_manager"
+  lockjson=$(jq -ec '.lockfiles | select(type == "array" and length > 0 and all(.[]; type == "string"))' <<<"$target" 2>/dev/null) ||
+    die "$repo: --target has no lockfiles"
+  mapfile -t locks < <(jq -r '.[]' <<<"$lockjson")
+  [ "${#locks[@]}" = "$(jq length <<<"$lockjson")" ] || die "$repo: could not read the lockfile list"
+
+  r_repo=$repo
+  r_locks=${#locks[@]}
+  work=$(mktemp -d "${TMPDIR:-/tmp}/osv-remediate.XXXXXX")
+  trap on_exit EXIT
+  full=$OWNER/$repo
+  base=${ref:-$default_branch}
+  clone=$work/repo
+  for p in "${locks[@]}"; do
+    case $p in '' | /* | *..*) fail "unsafe lockfile path $p" ;; esac
+  done
+
+  # 1. Toolchain: the versions the repository declares.
+  local nv got want lockname
+  nv=$(node --version 2>&1) || fail "node --version failed: $nv"
+  got=${nv#v}
+  [ "${got%%.*}" = "$node_major" ] || fail "toolchain: node $nv, repo declares $node_major"
+  case $pm in
+    npm)
+      got=$(npm --version 2>&1) || fail "npm --version failed: $got"
+      kind=npm lockname=package-lock.json ;;
+    pnpm@*)
+      want=${pm#pnpm@}
+      want=${want%%+*}
+      got=$(pnpm --version 2>&1) || fail "pnpm --version failed: $got"
+      [ "$got" = "$want" ] || fail "toolchain: pnpm $got, repo declares $want"
+      kind=pnpm lockname=pnpm-lock.yaml ;;
+    *) fail "unsupported package manager $pm" ;;
+  esac
+  for p in "${locks[@]}"; do
+    [ "${p##*/}" = "$lockname" ] || fail "unsupported lockfile $p for $pm"
+  done
+
+  # 2. Clone shallowly with the App token. The URL is never printed.
+  [ -n "${GH_TOKEN:-}" ] || fail "GH_TOKEN is not set"
+  git clone --quiet --depth 1 --branch "$base" \
+    "https://x-access-token:${GH_TOKEN}@github.com/$full.git" "$clone" 2>"$work/git.err" </dev/null ||
+    fail "clone of $base failed: $(cat "$work/git.err")"
+
+  # 3. Scan.
+  scan "$work/before.json"
+  classify "$work/before.json" "$work/findings.json"
+  r_pkgs=$(jq '[.results[].packages[]?] | length' "$work/before.json")
+  r_findings=$(jq .count "$work/findings.json")
+
+  local items numbers
+  items=$(get "repos/$full/issues?labels=$LABEL&state=open&per_page=100" --paginate --jq '.[]') ||
+    fail "could not list open $LABEL items: $(api_err)"
+  items=$(printf '%s' "$items" | jq -s -c .) || fail "open $LABEL items are not valid JSON"
+  open_issues=$(jq -c '[.[] | select(.pull_request == null) | .number]' <<<"$items")
+  numbers=$(jq -r '.[] | select(.pull_request != null) | .number' <<<"$items")
+  # shellcheck disable=SC2086 # PR numbers, one word each
+  pr_heads $numbers
+  open_prs=$heads
+
+  # 4. Clean: nothing to fix, so nothing of ours stays open.
+  local n
+  if [ "$r_findings" = 0 ]; then
+    close_prs "$open_prs" "$base is already clean: the fleet OSV sweeper found no findings in its lockfiles."
+    for n in $(jq -r '.[]' <<<"$open_issues"); do
+      comment "$n" "$base is already clean: the fleet OSV sweeper found no findings in its lockfiles."
+      ghw "close issue #$n" PATCH "repos/$full/issues/$n" '{"state":"closed","state_reason":"completed"}'
+    done
+    finish clean
+  fi
+
+  # 5. A finding with no fix needs a person: issue, no PR.
+  if [ "$(jq '.unfixable | length' "$work/findings.json")" -gt 0 ]; then
+    write_issue "$(jq -c '[.unfixable[] | . + {reason: "no fixed version"}]
+      + [.fixable[] | . + {reason: "fixed in \(.fixed); held while a finding has no fix"}]' "$work/findings.json")"
+    finish "issue $issue_ref"
+  fi
+
+  # 6. Update only the named packages, under the 7-day soak.
+  local pkgs_s dir
+  local -a pkgs
+  before_iso=$(iso $((now - SOAK)))
+  for p in "${locks[@]}"; do
+    pkgs_s=$(jq -r --arg p "$p" '[.fixable[] | select(.lockfiles | index($p)) | .package] | unique | .[]' "$work/findings.json")
+    # A lockfile with no finding has nothing to update.
+    [ -n "$pkgs_s" ] || continue
+    mapfile -t pkgs <<<"$pkgs_s"
+    dir=$(dirname "$p")
+    if [ "$kind" = npm ]; then
+      (cd "$clone/$dir" && npm update "${pkgs[@]}" --package-lock-only --ignore-scripts --before="$before_iso") \
+        >"$work/update.out" 2>"$work/update.err" </dev/null || fail "npm update in $dir failed: $(tail -c 300 "$work/update.err")"
+    else
+      (cd "$clone/$dir" && pnpm update -r "${pkgs[@]}" --lockfile-only) \
+        >"$work/update.out" 2>"$work/update.err" </dev/null || fail "pnpm update in $dir failed: $(tail -c 300 "$work/update.err")"
+    fi
+  done
+
+  # Only the scanned lockfiles may change, and only in the named packages.
+  local status line path stray='' is_lock
+  local -a changed=()
+  status=$(git -C "$clone" status --porcelain=v1 --untracked-files=all) || fail "git status failed"
+  while IFS= read -r line; do
+    [ -n "$line" ] || continue # an empty status is one empty line
+    path=${line:3}
+    is_lock=
+    for p in "${locks[@]}"; do [ "$p" = "$path" ] && is_lock=1; done
+    if [ -n "$is_lock" ]; then changed+=("$path"); else stray+=" $path"; fi
+  done <<<"$status"
+  [ -z "$stray" ] || fail "touched${stray}"
+  for p in "${changed[@]}"; do
+    git -C "$clone" show "HEAD:$p" >"$work/lock.before" 2>"$work/git.err" || fail "could not read $p at HEAD"
+    ruby "$DIFF_HELPER" --kind "$kind" --before "$work/lock.before" --after "$clone/$p" \
+      --allow "$(jq -r --arg p "$p" '[.fixable[] | select(.lockfiles | index($p)) | .package] | unique | join(",")' "$work/findings.json")" \
+      2>"$work/diff.err" || fail "lockfile diff of $p: $(cat "$work/diff.err")"
+  done
+
+  # 7. Re-scan. Anything left goes to the issue with its reason.
+  scan "$work/after.json"
+  classify "$work/after.json" "$work/after-findings.json"
+  if [ "$(jq .count "$work/after-findings.json")" -gt 0 ]; then
+    local i len entry rows='[]'
+    registry_failed=
+    len=$(jq '.fixable | length' "$work/after-findings.json")
+    for ((i = 0; i < len; i++)); do
+      entry=$(jq -c ".fixable[$i]" "$work/after-findings.json")
+      soak_reason "$(jq -r .package <<<"$entry")" "$(jq -r .fixed <<<"$entry")"
+      rows=$(jq -c --argjson e "$entry" --arg r "$reason" '. + [$e + {reason: $r}]' <<<"$rows")
+    done
+    rows=$(jq -c --slurpfile f "$work/after-findings.json" '. + [$f[0].unfixable[] | . + {reason: "no fixed version"}]' <<<"$rows")
+    write_issue "$rows"
+    [ -z "$registry_failed" ] || fail "registry error for ${registry_failed# }; issue $issue_ref"
+    finish "issue $issue_ref"
+  fi
+  [ "${#changed[@]}" -gt 0 ] || fail "re-scan is clean but no lockfile changed"
+
+  # 8. Same content as an open PR, or one closed unmerged in the last 7 days:
+  #    leave it. A merged or closed PR is never reopened.
+  local -A blob=()
+  for p in "${locks[@]}"; do
+    blob[$p]=$(git -C "$clone" hash-object -- "$p") || fail "could not hash $p"
+  done
+  same_content() {
+    local q got
+    for q in "${locks[@]}"; do
+      if ! got=$(get "repos/$full/contents/$q?ref=$1" --jq .sha); then
+        case $(api_err) in
+          *'HTTP 404'*) return 1 ;;
+          *) fail "could not read $q at $1: $(api_err)" ;;
+        esac
+      fi
+      [ "$got" = "${blob[$q]}" ] || return 1
+    done
+    return 0
+  }
+  len=$(jq length <<<"$open_prs")
+  for ((i = 0; i < len; i++)); do
+    if same_content "$(jq -r ".[$i].sha" <<<"$open_prs")"; then
+      n=$(jq -r ".[$i].number" <<<"$open_prs")
+      disarm_dependabot "#$n"
+      finish "unchanged pr #$n"
+    fi
+  done
+  items=$(get "repos/$full/issues?labels=$LABEL&state=closed&since=$before_iso&per_page=100" --paginate --jq '.[]') ||
+    fail "could not list closed $LABEL items: $(api_err)"
+  numbers=$(printf '%s' "$items" | jq -s -r --argjson cut $((now - SOAK)) \
+    '.[] | select(.pull_request != null and .pull_request.merged_at == null and (.closed_at | fromdate) >= $cut) | .number') ||
+    fail "closed $LABEL items are not valid JSON"
+  # shellcheck disable=SC2086 # PR numbers, one word each
+  pr_heads $numbers
+  len=$(jq length <<<"$heads")
+  for ((i = 0; i < len; i++)); do
+    if same_content "$(jq -r ".[$i].sha" <<<"$heads")"; then
+      finish "unchanged pr #$(jq -r ".[$i].number" <<<"$heads") (closed)"
+    fi
+  done
+
+  # New content: commit, push, open, arm, supersede.
+  local branch existing title pr body
+  branch="fleet/osv-remediation-$(jq -nr --argjson t "$now" '$t | strftime("%Y%m%d")')"
+  existing=$(git -C "$clone" ls-remote --heads origin "refs/heads/$branch" 2>"$work/git.err") ||
+    fail "could not list remote branches: $(cat "$work/git.err")"
+  [ -z "$existing" ] || fail "branch $branch already exists on the remote"
+  title="fix(deps): remediate $r_findings OSV finding(s)"
+  git -C "$clone" checkout -q -b "$branch" 2>"$work/git.err" || fail "could not branch: $(cat "$work/git.err")"
+  git -C "$clone" add -- "${changed[@]}" 2>"$work/git.err" || fail "could not stage: $(cat "$work/git.err")"
+  git -C "$clone" commit -q -m "$title" 2>"$work/git.err" || fail "could not commit: $(cat "$work/git.err")"
+  write "push $branch" git -C "$clone" push --quiet origin "HEAD:refs/heads/$branch"
+  ensure_label
+  pr_body
+  ghw "open PR $title" POST "repos/$full/pulls" \
+    "$(jq -nc --arg t "$title" --arg h "$branch" --arg b "$base" --arg body "$body" '{title: $t, head: $h, base: $b, body: $body}')"
+  take_number "PR creation"
+  pr=$created
+  ghw "label PR $pr" POST "repos/$full/issues/${pr#\#}/labels" "$(jq -nc --arg l "$LABEL" '{labels: [$l]}')"
+  if [ "$base" = "$default_branch" ]; then
+    write "arm auto-merge on $pr" gh pr merge "${pr#\#}" -R "$full" --squash --auto --delete-branch
+  else
+    printf 'would: arm auto-merge (base is not the default branch)\n' >&2
+  fi
+  close_prs "$open_prs" "superseded by $pr"
+  disarm_dependabot "$pr"
+  finish "pr $pr"
+}
+
 [ $# -ge 1 ] || usage
 cmd=$1
 shift
 case $cmd in
   discover) discover "$@" ;;
-  remediate) printf 'osv-remediate: remediate is not implemented\n' >&2; exit 2 ;;
+  remediate) remediate "$@" ;;
   *) usage ;;
 esac

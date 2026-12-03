@@ -1,0 +1,8 @@
+{
+  "name": "pathfinder",
+  "private": true,
+  "packageManager": "pnpm@10.34.5",
+  "dependencies": {
+    "cross-spawn": "^7.0.0"
+  }
+}

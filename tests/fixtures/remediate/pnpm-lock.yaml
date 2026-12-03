@@ -1,0 +1,18 @@
+lockfileVersion: '9.0'
+
+settings:
+  autoInstallPeers: true
+
+importers:
+  .:
+    dependencies:
+      cross-spawn:
+        specifier: ^7.0.0
+        version: 7.0.6
+
+packages:
+  cross-spawn@7.0.6:
+    resolution: {integrity: sha512-a}
+
+snapshots:
+  cross-spawn@7.0.6: {}
