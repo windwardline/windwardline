@@ -1,0 +1,22 @@
+{
+  "sha": "abc",
+  "truncated": false,
+  "tree": [
+    {
+      "type": "tree",
+      "path": "src"
+    },
+    {
+      "type": "blob",
+      "path": "package-lock.json"
+    },
+    {
+      "type": "blob",
+      "path": "apps/web/package-lock.json"
+    },
+    {
+      "type": "blob",
+      "path": "package.json"
+    }
+  ]
+}

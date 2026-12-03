@@ -1,0 +1,18 @@
+{
+  "sha": "abc",
+  "truncated": false,
+  "tree": [
+    {
+      "type": "tree",
+      "path": "src"
+    },
+    {
+      "type": "blob",
+      "path": "pnpm-lock.yaml"
+    },
+    {
+      "type": "blob",
+      "path": "package.json"
+    }
+  ]
+}
