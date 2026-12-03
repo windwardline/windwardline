@@ -9,6 +9,8 @@ trap 'rm -rf "$TMP"' EXIT HUP INT TERM
 mkdir -p "$TMP/subject/scripts" "$TMP/subject/templates" "$TMP/bin"
 cp "$ROOT/scripts/fleet-conformance.sh" "$TMP/subject/scripts/fleet-conformance.sh"
 cp "$ROOT/scripts/actions_yaml_inspector.rb" "$TMP/subject/scripts/actions_yaml_inspector.rb"
+mkdir -p "$TMP/subject/scripts/lib"
+cp "$ROOT"/scripts/lib/*.jq "$TMP/subject/scripts/lib/"
 cp "$ROOT/templates/dependabot-auto-merge.yml" "$TMP/subject/templates/dependabot-auto-merge.yml"
 cp "$ROOT/templates/scratch-clone.sh" "$TMP/subject/templates/scratch-clone.sh"
 cp "$ROOT/templates/neon-branch-cleanup.yml" "$TMP/subject/templates/neon-branch-cleanup.yml"

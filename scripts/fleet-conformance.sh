@@ -1515,11 +1515,7 @@ EOF
   # Lockfiles are a tree-derived population, not a manifest checkbox. The same
   # exact paths drive Dependabot ecosystem coverage, OSV inputs, and ruleset
   # membership below.
-  lockfiles_json=$(printf '%s' "$repo_tree" | jq -c '
-    [.tree[] | select(.type == "blob") | .path
-     | select(test("(^|/)(package-lock\\.json|pnpm-lock\\.yaml|yarn\\.lock|bun\\.lockb)$"))]
-    | unique | sort
-  ') || die_incomplete "$r lockfile population could not be derived from its default-branch tree."
+  lockfiles_json=$(printf '%s' "$repo_tree" | jq -L "$here/lib" -c -f "$here/lib/lockfiles.jq") || die_incomplete "$r lockfile population could not be derived from its default-branch tree."
   lockfile_count=$(printf '%s' "$lockfiles_json" | jq -r 'length') \
     || die_incomplete "$r lockfile population count could not be derived."
   haslock=0
@@ -1550,12 +1546,13 @@ EOF
     lanes=$(printf '%s' "$db_analysis" | jq -r '.lanes | length') \
       || die_incomplete "$r dependabot.yml lane count could not be derived."
     [ "$lanes" -gt 0 ] || die_incomplete "$r dependabot.yml yielded no live update lanes."
-    expected_dependabot_rows=$(printf '%s' "$repo_tree" | jq -r '
+    expected_dependabot_rows=$(printf '%s' "$repo_tree" | jq -L "$here/lib" -r '
+      include "lockfile-path";
       def package_dir:
         split("/") | .[0:-1] | if length == 0 then "/" else "/" + join("/") end;
       ([ ["github-actions", "/"] ] +
        [.tree[] | select(.type == "blob") | .path as $path
-        | select($path | test("(^|/)(package-lock\\.json|pnpm-lock\\.yaml|yarn\\.lock|bun\\.lockb)$"))
+        | select($path | is_lockfile)
         | [if ($path | endswith("bun.lockb")) then "bun" else "npm" end,
            ($path | package_dir)]])
       | unique | sort | .[] | @tsv
@@ -2678,11 +2675,7 @@ for r in $ALL; do
   '
   [ "$(printf '%s' "$JSON" | jq -r '.truncated')" = false ] \
     || die_incomplete "$r default-branch tree was truncated; scan population would be partial."
-  derived_lockfiles=$(printf '%s' "$JSON" | jq -c '
-    [.tree[] | select(.type == "blob") | .path
-     | select(test("(^|/)(package-lock\\.json|pnpm-lock\\.yaml|yarn\\.lock|bun\\.lockb)$"))]
-    | unique | sort
-  ') || die_incomplete "$r lockfile population could not be derived from its default-branch tree."
+  derived_lockfiles=$(printf '%s' "$JSON" | jq -L "$here/lib" -c -f "$here/lib/lockfiles.jq") || die_incomplete "$r lockfile population could not be derived from its default-branch tree."
   lockfile_count=$(printf '%s' "$derived_lockfiles" | jq -r 'length') \
     || die_incomplete "$r lockfile population count could not be derived."
   expects_scan=0
