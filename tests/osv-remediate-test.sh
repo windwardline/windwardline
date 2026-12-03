@@ -314,6 +314,9 @@ BRANCH=fleet/osv-remediation-20261203
 CRAFT='{"repo":"craft","default_branch":"main","lockfiles":["package-lock.json"],"node_major":"24","package_manager":"npm"}'
 PATHFINDER='{"repo":"pathfinder","default_branch":"main","lockfiles":["pnpm-lock.yaml"],"node_major":"24","package_manager":"pnpm@10.34.5"}'
 WRITES='^api (POST|PATCH|PUT|DELETE) |^pr merge'
+BOT='osv-sweeper[bot]'
+# HEAD_SHA: what GET pulls/N answers as the head commit unless a case routes it.
+HEAD_SHA=1111111111111111111111111111111111111111
 
 # Stubs for remediate live in their own directory so discover's gh is untouched.
 #   gh           answers `gh api` from "METHOD<TAB>GLOB<TAB>STATUS<TAB>FILE"
@@ -446,11 +449,18 @@ STUB
   echo '{}' >"$TMP/resp/obj"
   echo '{"number":77}' >"$TMP/resp/issue77"
   echo '{"number":90}' >"$TMP/resp/pull90"
+  echo "{\"head\":{\"sha\":\"$HEAD_SHA\"}}" >"$TMP/resp/prhead"
+  echo '[{"filename":"package-lock.json"}]' >"$TMP/resp/files-npm"
+  echo '[{"filename":"pnpm-lock.yaml"}]' >"$TMP/resp/files-pnpm"
   printf '%s\n' \
     'GET	repos/windwardline/*/issues?labels=osv-remediation&state=open*	200	empty' \
     'GET	repos/windwardline/*/issues?labels=osv-remediation&state=closed*	200	empty' \
     'GET	repos/windwardline/*/labels/osv-remediation	200	obj' \
     'GET	repos/windwardline/*/pulls?state=open*	200	empty' \
+    'GET	repos/windwardline/*/pulls?state=closed*	200	empty' \
+    'GET	repos/windwardline/craft/pulls/*/files*	200	files-npm' \
+    'GET	repos/windwardline/pathfinder/pulls/*/files*	200	files-pnpm' \
+    'GET	repos/windwardline/*/pulls/[0-9]*	200	prhead' \
     'GET	repos/windwardline/*/dependabot/alerts*	200	empty' \
     'POST	repos/windwardline/*/issues	200	issue77' \
     'POST	repos/windwardline/*/issues/*/comments	200	obj' \
@@ -523,6 +533,7 @@ reset_case() {
   PNPM_VERSION=10.34.5
   PNPM_AFTER=
   GH_MERGE_FAIL=
+  BOT_LOGIN=$BOT
 }
 
 # published_days_ago VERSION DAYS: registry time for VERSION, DAYS before NOW.
@@ -539,7 +550,7 @@ remediate() {
   rm -f "$TMP/clone-config"
   rc=0
   out=$(cd "$TMP" && env GH_TOKEN="$TOKEN" GITHUB_TOKEN="$TOKEN" GH_ENTERPRISE_TOKEN="$TOKEN" CLONE_CONFIG="$TMP/clone-config" GH_LOG="$TMP/gh.log" GH_BODIES="$TMP/gh.bodies" GH_RESP="$TMP/resp" \
-    GIT_LOG="$TMP/git.log" GH_MERGE_FAIL="$GH_MERGE_FAIL" PNPM_AFTER="$PNPM_AFTER" \
+    SWEEPER_BOT_LOGIN="$BOT_LOGIN" GIT_LOG="$TMP/git.log" GH_MERGE_FAIL="$GH_MERGE_FAIL" PNPM_AFTER="$PNPM_AFTER" \
     GH_ROUTES_CASE="$TMP/routes.case" GH_ROUTES_DEFAULT="$TMP/routes.default" TOOL_LOG="$TMP/tool.log" \
     OSV_BEFORE="$OSV_BEFORE" OSV_AFTER="$OSV_AFTER" OSV_MARKER="$OSV_MARKER" OSV_RC="$OSV_RC" OSV_GARBAGE="$OSV_GARBAGE" \
     NPM_AFTER="$NPM_AFTER" NPM_TOUCH="$NPM_TOUCH" NPM_VIEW_FAIL="$NPM_VIEW_FAIL" NPM_TIME="$NPM_TIME" \
@@ -565,13 +576,26 @@ action() { check "$1" "$(printf '%s' "$out" | cut -f5)" "$2"; }
 # remote_branches NAME: the bare remote's branches on one line.
 remote_branches() { tgit -C "$TMP/remotes/$1.git" for-each-ref --format='%(refname:short)' refs/heads | tr '\n' ' '; }
 
+# pr_json NUMBER REF SHA [LOGIN] [REPO] [ARMED]: a pull object as the pulls
+# listing returns it; by default the sweeper's own, into main, armed.
+pr_json() {
+  jq -nc --argjson n "$1" --arg ref "$2" --arg sha "$3" --arg login "${4:-$BOT}" \
+    --arg repo "${5:-windwardline/craft}" --arg armed "${6:-armed}" \
+    '{number: $n, user: {login: $login}, head: {ref: $ref, sha: $sha, repo: {full_name: $repo}},
+      base: {ref: "main"}, auto_merge: (if $armed == "armed" then {merge_method: "squash"} else null end)}'
+}
+# open_pulls JSON...: the open PR listing answers these pull objects.
+open_pulls() {
+  printf '%s\n' "$@" | jq -sc . >"$TMP/resp/openpulls"
+  route GET 'repos/windwardline/craft/pulls?state=open*' 200 openpulls
+}
+
 clean_closes_stale_pr_and_issue() {
   reset_case
   OSV_BEFORE=$RFIX/osv-after.json
-  respond open '[{"number":12,"pull_request":{"merged_at":null}},{"number":13,"user":{"type":"Bot"},"body":"findings <!-- osv-remediation -->"}]'
-  respond pull12 '{"number":12,"user":{"type":"Bot"},"head":{"ref":"fleet/osv-remediation-20261201","sha":"aaa111","repo":{"full_name":"windwardline/craft"}},"base":{"ref":"main"}}'
+  respond open '[{"number":12,"pull_request":{"merged_at":null}},{"number":13,"user":{"login":"osv-sweeper[bot]"},"body":"findings <!-- osv-remediation -->"}]'
   route GET 'repos/windwardline/craft/issues?labels=osv-remediation&state=open*' 200 open
-  route GET 'repos/windwardline/craft/pulls/12' 200 pull12
+  open_pulls "$(pr_json 12 fleet/osv-remediation-20261201 aaa111)"
   remediate "$CRAFT"
   check 'clean: exit 0' "$rc" 0
   check 'clean: summary line' "$out" "$(printf 'craft\t1\t4\t0\tclean')"
@@ -596,7 +620,7 @@ fixable_opens_one_pr_and_arms_automerge() {
   has 'fixable: PR title' "$TMP/gh.bodies" '"title":"fix\(deps\): remediate 1 OSV finding\(s\)"'
   has 'fixable: PR from the dated branch to main' "$TMP/gh.bodies" "\"head\":\"$BRANCH\",\"base\":\"main\""
   has 'fixable: PR labelled' "$TMP/gh.log" '^api POST repos/windwardline/craft/issues/90/labels$'
-  has 'fixable: auto-merge armed' "$TMP/gh.log" '^pr merge 90 -R windwardline/craft --squash --auto --delete-branch$'
+  has 'fixable: auto-merge armed' "$TMP/gh.log" "^pr merge 90 -R windwardline/craft --squash --auto --delete-branch --match-head-commit $HEAD_SHA\$"
   has 'fixable: body row names advisory, versions, lockfile, alert' "$TMP/gh.bodies" \
     '\| GHSA-ghv9-86vm-4v8m \| cross-spawn \| 7\.0\.6 → 7\.1\.0 \| package-lock\.json \| no alert \|'
   has 'fixable: body gives the scanner result after' "$TMP/gh.bodies" 'Scanner after: none'
@@ -722,17 +746,14 @@ toolchain_mismatch_errors() {
   action 'pnpm mismatch: error' 'error: toolchain: pnpm 10.0.0, repo declares 10.34.5'
 }
 
-# open_pr_with_blob SHA [unarmed]: a labelled open PR #12 whose
-# package-lock.json is SHA, armed for auto-merge unless told otherwise.
+# open_pr_with_blob SHA [armed|unarmed] [LOGIN] [REPO] [PULL_JSON...]: an open
+# PR #12 whose package-lock.json is SHA, by default the sweeper's and armed,
+# listed with any further pull objects. It carries no label: identity is
+# author and branch.
 open_pr_with_blob() {
-  local armed='"auto_merge":{"merge_method":"squash"},'
-  [ "${2:-}" = unarmed ] && armed='"auto_merge":null,'
-  respond open '[{"number":12,"pull_request":{"merged_at":null}}]'
-  respond pull12 '{"number":12,"user":{"type":"Bot"},'"$armed"'"head":{"ref":"fleet/osv-remediation-20261202","sha":"bbb222","repo":{"full_name":"windwardline/craft"}},"base":{"ref":"main"}}'
   respond blob12 "{\"sha\":\"$1\"}"
-  route GET 'repos/windwardline/craft/issues?labels=osv-remediation&state=open*' 200 open
-  route GET 'repos/windwardline/craft/pulls/12' 200 pull12
   route GET 'repos/windwardline/craft/contents/package-lock.json?ref=bbb222' 200 blob12
+  open_pulls "$(pr_json 12 fleet/osv-remediation-20261202 bbb222 "${3:-$BOT}" "${4:-windwardline/craft}" "${2:-armed}")" "${@:5}"
 }
 
 identical_open_pr_untouched() {
@@ -761,17 +782,27 @@ closed_pr_same_content_not_recreated() {
   reset_case
   local at
   at=$(jq -nr --argjson t $((NOW - DAY)) '$t | todate')
-  respond closed "[{\"number\":11,\"closed_at\":\"$at\",\"pull_request\":{\"merged_at\":null}},{\"number\":10,\"closed_at\":\"$at\",\"pull_request\":{\"merged_at\":\"$at\"}}]"
-  respond pull11 '{"number":11,"user":{"type":"Bot"},"head":{"ref":"fleet/osv-remediation-20261202","sha":"ccc333","repo":{"full_name":"windwardline/craft"}},"base":{"ref":"main"}}'
+  # #11 closed unmerged yesterday; #10 merged; #9 closed unmerged 8 days ago.
+  # All three carry the same content; only #11 may suppress a new PR.
+  local old
+  old=$(jq -nr --argjson t $((NOW - 8 * DAY)) '$t | todate')
+  jq -nc --arg at "$at" --arg old "$old" \
+    --argjson p11 "$(pr_json 11 fleet/osv-remediation-20261202 ccc333)" \
+    --argjson p10 "$(pr_json 10 fleet/osv-remediation-20261201 fff666)" \
+    --argjson p9 "$(pr_json 9 fleet/osv-remediation-20261125 ggg777)" \
+    '[$p10 + {closed_at: $at, merged_at: $at, updated_at: $at},
+      $p9 + {closed_at: $old, merged_at: null, updated_at: $old},
+      $p11 + {closed_at: $at, merged_at: null, updated_at: $at}]' >"$TMP/resp/closed"
   respond blob11 "{\"sha\":\"$(git hash-object "$RFIX/lock-after.json")\"}"
-  route GET 'repos/windwardline/craft/issues?labels=osv-remediation&state=closed*' 200 closed
-  route GET 'repos/windwardline/craft/pulls/11' 200 pull11
+  route GET 'repos/windwardline/craft/pulls?state=closed*' 200 closed
   route GET 'repos/windwardline/craft/contents/package-lock.json?ref=ccc333' 200 blob11
+  route GET 'repos/windwardline/craft/contents/package-lock.json?ref=fff666' 200 blob11
+  route GET 'repos/windwardline/craft/contents/package-lock.json?ref=ggg777' 200 blob11
   remediate "$CRAFT"
   check 'closed PR, same content: exit 0' "$rc" 0
   action 'closed PR, same content: not recreated' 'unchanged pr #11 (closed)'
   lacks 'closed PR, same content: no writes, nothing reopened' "$TMP/gh.log" "$WRITES"
-  lacks 'closed PR, same content: a merged PR is not a candidate' "$TMP/gh.log" 'pulls/10$'
+  lacks 'closed PR, same content: neither the merged nor the 8-day-old PR is compared' "$TMP/gh.log" 'ref=(fff666|ggg777)'
   check 'closed PR, same content: nothing pushed' "$(remote_branches craft)" 'main throwaway '
 }
 
@@ -802,7 +833,7 @@ alert_403_says_not_checked() {
 
 dry_run_writes_nothing() {
   reset_case
-  respond open '[{"number":13,"user":{"type":"Bot"},"body":"findings <!-- osv-remediation -->"}]'
+  respond open '[{"number":13,"user":{"login":"osv-sweeper[bot]"},"body":"findings <!-- osv-remediation -->"}]'
   route GET 'repos/windwardline/craft/issues?labels=osv-remediation&state=open*' 200 open
   route GET 'repos/windwardline/craft/labels/osv-remediation' 404 none
   remediate "$CRAFT" --dry-run
@@ -868,12 +899,9 @@ repo_tooling_never_sees_token() {
 # a sweeper-shaped branch, #16 a bot PR from another branch, #15 a person's issue
 # with the marker, #17 a bot issue without it.
 foreign_items() {
-  respond open '[{"number":14,"pull_request":{"merged_at":null}},{"number":16,"pull_request":{"merged_at":null}},{"number":15,"user":{"type":"User"},"body":"<!-- osv-remediation -->"},{"number":17,"user":{"type":"Bot"},"body":"other"}]'
-  respond pull14 '{"number":14,"user":{"type":"User"},"head":{"ref":"fleet/osv-remediation-20261201","sha":"ddd444","repo":{"full_name":"windwardline/craft"}},"base":{"ref":"main"}}'
-  respond pull16 '{"number":16,"user":{"type":"Bot"},"head":{"ref":"feature/x","sha":"eee555","repo":{"full_name":"windwardline/craft"}},"base":{"ref":"main"}}'
+  respond open '[{"number":14,"pull_request":{"merged_at":null}},{"number":16,"pull_request":{"merged_at":null}},{"number":15,"user":{"type":"User"},"body":"<!-- osv-remediation -->"},{"number":17,"user":{"login":"osv-sweeper[bot]"},"body":"other"}]'
   route GET 'repos/windwardline/craft/issues?labels=osv-remediation&state=open*' 200 open
-  route GET 'repos/windwardline/craft/pulls/14' 200 pull14
-  route GET 'repos/windwardline/craft/pulls/16' 200 pull16
+  open_pulls "$(pr_json 14 fleet/osv-remediation-20261201 ddd444 someone)" "$(pr_json 16 feature/x eee555)"
 }
 
 foreign_labelled_pr_and_issue_untouched() {
@@ -893,9 +921,7 @@ foreign_labelled_pr_and_issue_untouched() {
   has 'foreign items, unfixable: the new issue carries the marker' "$TMP/gh.bodies" '<!-- osv-remediation -->'
   lacks 'foreign items, unfixable: no foreign issue edited' "$TMP/gh.log" 'issues/1[4-7]'
   reset_case
-  respond fork '{"number":12,"user":{"type":"Bot"},"head":{"ref":"fleet/osv-remediation-20261202","sha":"bbb222","repo":{"full_name":"someone/craft"}},"base":{"ref":"main"}}'
-  route GET 'repos/windwardline/craft/pulls/12' 200 fork # first match wins
-  open_pr_with_blob 0000000000000000000000000000000000000000
+  open_pr_with_blob "$(git hash-object "$RFIX/lock-after.json")" armed "$BOT" someone/craft
   remediate "$CRAFT"
   action 'fork PR: a new PR, the fork is not superseded' 'pr #90'
   lacks 'fork PR: never closed or its branch deleted' "$TMP/gh.log" '^api (POST|PATCH|DELETE) .*(pulls/12$|issues/12/|refs/heads/fleet/osv-remediation-20261202)'
@@ -905,7 +931,7 @@ ref_run_leaves_issue_alone() {
   reset_case
   OSV_BEFORE=$RFIX/osv-unfixable.json
   OSV_MARKER='"name"'
-  respond open '[{"number":13,"user":{"type":"Bot"},"body":"findings <!-- osv-remediation -->"}]'
+  respond open '[{"number":13,"user":{"login":"osv-sweeper[bot]"},"body":"findings <!-- osv-remediation -->"}]'
   route GET 'repos/windwardline/craft/issues?labels=osv-remediation&state=open*' 200 open
   remediate "$CRAFT" --ref throwaway
   check 'ref run, unfixable: exit 0' "$rc" 0
@@ -921,7 +947,7 @@ ref_run_leaves_issue_alone() {
   lacks 'ref run, no issue yet: no write' "$TMP/gh.log" "$WRITES"
   reset_case
   OSV_BEFORE=$RFIX/osv-after.json
-  respond open '[{"number":13,"user":{"type":"Bot"},"body":"findings <!-- osv-remediation -->"}]'
+  respond open '[{"number":13,"user":{"login":"osv-sweeper[bot]"},"body":"findings <!-- osv-remediation -->"}]'
   route GET 'repos/windwardline/craft/issues?labels=osv-remediation&state=open*' 200 open
   remediate "$CRAFT" --ref throwaway
   action 'ref run, clean: clean' 'clean'
@@ -956,7 +982,7 @@ arm_failure_is_error() {
   remediate "$CRAFT"
   check 'arm failure: exit 1' "$rc" 1
   action 'arm failure: error names the PR' 'error: arm failed for pr #90: GraphQL: auto-merge refused'
-  has 'arm failure: the PR was labelled first' "$TMP/gh.log" '^api POST repos/windwardline/craft/issues/90/labels$'
+  lacks 'arm failure: nothing after the failed arm' "$TMP/gh.log" '^api POST repos/windwardline/craft/issues/90/labels$'
 }
 
 unchanged_unarmed_pr_is_rearmed() {
@@ -965,7 +991,7 @@ unchanged_unarmed_pr_is_rearmed() {
   remediate "$CRAFT"
   check 'unarmed open PR: exit 0' "$rc" 0
   action 'unarmed open PR: unchanged' 'unchanged pr #12'
-  has 'unarmed open PR: re-armed' "$TMP/gh.log" '^pr merge 12 -R windwardline/craft --squash --auto --delete-branch$'
+  has 'unarmed open PR: re-armed' "$TMP/gh.log" "^pr merge 12 -R windwardline/craft --squash --auto --delete-branch --match-head-commit $HEAD_SHA\$"
   reset_case
   open_pr_with_blob "$(git hash-object "$RFIX/lock-after.json")" unarmed
   GH_MERGE_FAIL=1
@@ -988,10 +1014,7 @@ pnpm_direct_dep_fix_keeps_manifest() {
 zero_package_scan_is_error() {
   reset_case
   OSV_BEFORE=$ROOT/tests/fixtures/osv/clean.json
-  respond open '[{"number":12,"pull_request":{"merged_at":null}}]'
-  respond pull12 '{"number":12,"user":{"type":"Bot"},"head":{"ref":"fleet/osv-remediation-20261201","sha":"aaa111","repo":{"full_name":"windwardline/craft"}},"base":{"ref":"main"}}'
-  route GET 'repos/windwardline/craft/issues?labels=osv-remediation&state=open*' 200 open
-  route GET 'repos/windwardline/craft/pulls/12' 200 pull12
+  open_pulls "$(pr_json 12 fleet/osv-remediation-20261201 aaa111)"
   remediate "$CRAFT"
   check 'zero packages: exit 1' "$rc" 1
   action 'zero packages: error, never clean' 'error: package-lock.json scanned 0 packages'
@@ -1025,10 +1048,9 @@ dependabot_unarmed_pr_left_alone() {
 
 unchanged_path_disarms_newly_armed_dependabot() {
   reset_case
-  open_pr_with_blob "$(git hash-object "$RFIX/lock-after.json")"
-  respond prs '[{"number":55,"user":{"login":"dependabot[bot]"},"auto_merge":{"merge_method":"squash"},"base":{"ref":"main"}}]'
+  open_pr_with_blob "$(git hash-object "$RFIX/lock-after.json")" armed "$BOT" windwardline/craft \
+    '{"number":55,"user":{"login":"dependabot[bot]"},"auto_merge":{"merge_method":"squash"},"base":{"ref":"main"}}'
   respond files55 '[{"filename":"package-lock.json"}]'
-  route GET 'repos/windwardline/craft/pulls?state=open*' 200 prs
   route GET 'repos/windwardline/craft/pulls/55/files*' 200 files55
   remediate "$CRAFT"
   check 'unchanged + dependabot: exit 0' "$rc" 0
@@ -1043,6 +1065,72 @@ remediate_unsupported_lockfile_errors() {
   check 'remediate unsupported lockfile: exit 1' "$rc" 1
   action 'remediate unsupported lockfile: error' 'error: unsupported lockfile yarn.lock for npm'
   lacks 'remediate unsupported lockfile: nothing cloned' "$TMP/git.log" ' clone '
+}
+
+bot_login_required() {
+  reset_case
+  BOT_LOGIN=
+  remediate "$CRAFT"
+  check 'no bot login: exit 1' "$rc" 1
+  action 'no bot login: error' 'error: SWEEPER_BOT_LOGIN is not set'
+  lacks 'no bot login: nothing cloned' "$TMP/git.log" ' clone '
+  reset_case
+  BOT_LOGIN=osv-sweeper
+  remediate "$CRAFT"
+  action 'bot login without [bot]: error' 'error: SWEEPER_BOT_LOGIN is not a bot login: osv-sweeper'
+}
+
+label_add_failure_pr_still_found_next_run() {
+  reset_case
+  route POST 'repos/windwardline/craft/issues/90/labels' 500 none
+  remediate "$CRAFT"
+  check 'label add failure: exit 1' "$rc" 1
+  action 'label add failure: error' 'error: label failed for pr #90: gh: stub refusal (HTTP 500)'
+  has 'label add failure: armed before the label' "$TMP/gh.log" '^pr merge 90 .*--auto'
+  check 'label add failure: the branch stays for the PR' "$(remote_branches craft)" "$BRANCH main throwaway "
+  # Next run: PR #90 is unlabelled and armed, with the same content; an older
+  # sweeper PR #12 that run 1 never reached is still open.
+  local sha
+  sha=$(tgit -C "$TMP/remotes/craft.git" rev-parse "$BRANCH")
+  : >"$TMP/routes.case"
+  respond blob90 "{\"sha\":\"$(git hash-object "$RFIX/lock-after.json")\"}"
+  respond blob12 '{"sha":"0000000000000000000000000000000000000000"}'
+  route GET "repos/windwardline/craft/contents/package-lock.json?ref=$sha" 200 blob90
+  route GET 'repos/windwardline/craft/contents/package-lock.json?ref=bbb222' 200 blob12
+  open_pulls "$(pr_json 12 fleet/osv-remediation-20261202 bbb222)" "$(pr_json 90 "$BRANCH" "$sha")"
+  remediate "$CRAFT"
+  check 'label add failure, next run: exit 0' "$rc" 0
+  action 'label add failure, next run: found as ours' 'unchanged pr #90'
+  lacks 'label add failure, next run: no second PR' "$TMP/gh.log" '^api POST repos/windwardline/craft/pulls$'
+  has 'label add failure, next run: the older PR superseded' "$TMP/gh.log" '^api PATCH repos/windwardline/craft/pulls/12$'
+  has 'label add failure, next run: by #90' "$TMP/gh.bodies" 'superseded by #90'
+}
+
+other_bot_pr_untouched() {
+  reset_case
+  open_pr_with_blob "$(git hash-object "$RFIX/lock-after.json")" unarmed 'other-app[bot]'
+  remediate "$CRAFT"
+  check 'other bot: exit 0' "$rc" 0
+  action 'other bot: its PR is not ours, so a new one' 'pr #90'
+  lacks 'other bot: never armed, closed, commented or deleted' "$TMP/gh.log" \
+    '^pr merge 12|^api (POST|PATCH|DELETE) .*(pulls/12$|issues/12/|refs/heads/fleet/osv-remediation-20261202)'
+}
+
+rearm_refused_when_pr_has_extra_file() {
+  reset_case
+  open_pr_with_blob "$(git hash-object "$RFIX/lock-after.json")" unarmed
+  respond files12 '[{"filename":"package-lock.json"},{"filename":".github/workflows/ci.yml"}]'
+  route GET 'repos/windwardline/craft/pulls/12/files*' 200 files12
+  remediate "$CRAFT"
+  check 'extra file: exit 1' "$rc" 1
+  action 'extra file: error names the path' 'error: pr #12 carries .github/workflows/ci.yml'
+  lacks 'extra file: never armed' "$TMP/gh.log" '^pr merge 12'
+  reset_case
+  respond files90 '[{"filename":"package-lock.json"},{"filename":"package.json"}]'
+  route GET 'repos/windwardline/craft/pulls/90/files*' 200 files90
+  remediate "$CRAFT"
+  action 'extra file on a new PR: error' 'error: pr #90 carries package.json'
+  lacks 'extra file on a new PR: never armed' "$TMP/gh.log" '^pr merge 90'
 }
 
 # run_mutant CASE SCRIPT: run CASE against SCRIPT with its output hidden and
@@ -1134,7 +1222,7 @@ mutate() {
 # Mutation (d): a failed arm that is not an error is caught.
 # shellcheck disable=SC2016 # the fragments are script text, not expansions
 mutation_arm_failure() {
-  mutate d ' || fail "arm failed for pr $pr: $(cat "$work/write.err")"' '' arm_failure_is_error
+  mutate d 'fail "arm failed for pr #$n: $(cat "$work/write.err")"' ':' arm_failure_is_error
   [ "$mutant_failures" -lt 0 ] && return
   if [ "$mutant_failures" -gt 0 ]; then ok 'mutation (d): a swallowed arm failure is caught by arm_failure_is_error'
   else not_ok 'mutation (d) survived'; fi
@@ -1155,6 +1243,16 @@ mutation_unscoped_header() {
   [ "$mutant_failures" -lt 0 ] && return
   if [ "$mutant_failures" -gt 0 ]; then ok 'mutation (f): an unscoped auth header is caught by auth_header_scoped_to_github'
   else not_ok 'mutation (f) survived'; fi
+}
+
+# Mutation (g): arming without the files check is caught.
+# shellcheck disable=SC2016 # the fragment is script text, not an expansion
+mutation_files_check() {
+  mutate g '[ -z "$extra" ] || fail "pr #$n carries${extra}"' ':' rearm_refused_when_pr_has_extra_file
+  [ "$mutant_failures" -lt 0 ] && return
+  if [ "$mutant_failures" -gt 0 ] && grep -q '^pr merge 90 .*--auto' "$TMP/gh.log"; then
+    ok 'mutation (g): arming a PR that carries a non-lockfile is caught by rearm_refused_when_pr_has_extra_file'
+  else not_ok "mutation (g) survived: $mutant_failures failures"; fi
 }
 
 CASES="
@@ -1212,12 +1310,17 @@ auth_header_scoped_to_github
 dependabot_unarmed_pr_left_alone
 unchanged_path_disarms_newly_armed_dependabot
 remediate_unsupported_lockfile_errors
+bot_login_required
+label_add_failure_pr_still_found_next_run
+other_bot_pr_untouched
+rearm_refused_when_pr_has_extra_file
 mutation_lockfile_only_check
 mutation_empty_population
 mutation_tooling_token
 mutation_arm_failure
 mutation_zero_packages
 mutation_unscoped_header
+mutation_files_check
 "
 
 for c in $CASES; do "$c"; done

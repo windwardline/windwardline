@@ -220,27 +220,68 @@ ensure_label() {
     "$(jq -nc --arg n "$LABEL" '{name: $n, color: "d93f0b", description: "Opened by the fleet OSV remediation sweeper"}')"
 }
 
-# pr_heads NUMBERS...: `heads` becomes [{number, ref, sha}] for those PRs the
-# sweeper owns: opened by a bot from a fleet/osv-remediation-YYYYMMDD branch of
-# this repository, into $base. A label alone proves nothing (anyone can add it),
-# and a ref run never touches PRs against another branch.
-pr_heads() {
-  local n pr owned
-  heads='[]'
-  for n in "$@"; do
-    pr=$(get "repos/$full/pulls/$n") || fail "could not read PR #$n: $(api_err)"
-    owned=$(jq -r --arg full "$full" --arg b "$base" \
-      '.user.type == "Bot" and .head.repo.full_name == $full and .base.ref == $b
-       and (.head.ref | test("^fleet/osv-remediation-[0-9]{8}$"))' <<<"$pr") ||
-      fail "PR #$n is not valid JSON"
-    if [ "$owned" != true ]; then
-      note "#$n carries the $LABEL label but is not a sweeper PR into $base; leaving it alone"
-      continue
-    fi
-    heads=$(jq -c --argjson acc "$heads" \
-      '$acc + [{number, ref: .head.ref, sha: .head.sha, armed: (.auto_merge != null)}]' <<<"$pr") ||
-      fail "PR #$n is not valid JSON"
+# own_prs: read a JSON array of pull objects on stdin; `heads` becomes
+# [{number, ref, sha, armed}] for those the sweeper owns: opened by this App's
+# bot login from a fleet/osv-remediation-YYYYMMDD branch of this repository,
+# into $base. The label is only a human signal: anyone can add it, and a failed
+# label-add must not hide a PR from the next run. A ref run never touches PRs
+# against another branch.
+own_prs() {
+  local all n
+  all=$(jq -c 'if type == "array" then . else error("not an array") end') || fail "the PR list is not valid JSON"
+  heads=$(jq -c --arg full "$full" --arg b "$base" --arg bot "$bot" \
+    '[.[] | select(.user.login == $bot and .head.repo.full_name == $full and .base.ref == $b
+       and ((.head.ref // "") | test("^fleet/osv-remediation-[0-9]{8}$")))
+     | {number, ref: .head.ref, sha: .head.sha, armed: (.auto_merge != null)}]' <<<"$all") ||
+    fail "the PR list is not valid JSON"
+  for n in $(jq -r --arg bot "$bot" --arg full "$full" \
+    '.[] | select(((.head.ref // "") | test("^fleet/osv-remediation-[0-9]{8}$"))
+       and (.user.login != $bot or .head.repo.full_name != $full)) | .number' <<<"$all"); do
+    note "#$n is on a sweeper-shaped branch but was not opened by $bot from $full; leaving it alone"
   done
+}
+
+# closed_own_prs: `heads` becomes the sweeper's PRs closed unmerged in the
+# last 7 days. Pages run newest-updated first and stop once a full page ends
+# before the cut, since a PR closed after the cut was updated after it too.
+closed_own_prs() {
+  local pg=1 page all='[]' n last cut=$((now - SOAK))
+  while :; do
+    page=$(get "repos/$full/pulls?state=closed&sort=updated&direction=desc&per_page=100&page=$pg") ||
+      fail "could not list closed PRs: $(api_err)"
+    n=$(jq -e 'if type == "array" then length else error("not an array") end' <<<"$page") ||
+      fail "closed PRs are not valid JSON"
+    all=$(jq -c --argjson a "$all" '$a + .' <<<"$page") || fail "closed PRs are not valid JSON"
+    [ "$n" -eq 100 ] || break
+    last=$(jq -r '.[-1].updated_at | fromdate' <<<"$page") || fail "closed PR #? has no updated_at"
+    [ "$last" -ge "$cut" ] || break
+    pg=$((pg + 1))
+  done
+  all=$(jq -c --argjson cut "$cut" \
+    '[.[] | select(.merged_at == null and .closed_at != null and (.closed_at | fromdate) >= $cut)]' <<<"$all") ||
+    fail "closed PRs are not valid JSON"
+  own_prs <<<"$all"
+}
+
+# arm N: arm auto-merge on the sweeper's PR #N, only when every file it
+# carries is a scanned lockfile, and only for the head commit that check read.
+# The head is read before the files, so a push in between makes the pinned
+# commit stale and GitHub refuses the arm.
+arm() {
+  local n=$1 sha files p q extra='' known
+  sha=$(get "repos/$full/pulls/$n" --jq .head.sha) || fail "could not read PR #$n: $(api_err)"
+  [[ $sha =~ ^[0-9a-f]{40}$ ]] || fail "PR #$n has no head commit"
+  files=$(get "repos/$full/pulls/$n/files?per_page=100" --paginate --jq '.[].filename') ||
+    fail "could not list the files of #$n: $(api_err)"
+  [ -n "$files" ] || fail "pr #$n carries no files"
+  while IFS= read -r p; do
+    known=
+    for q in "${locks[@]}"; do [ "$p" = "$q" ] && known=1; done
+    [ -n "$known" ] || extra+=" $p"
+  done <<<"$files"
+  [ -z "$extra" ] || fail "pr #$n carries${extra}"
+  attempt "arm auto-merge on #$n at $sha" gh pr merge "$n" -R "$full" --squash --auto --delete-branch --match-head-commit "$sha" ||
+    fail "arm failed for pr #$n: $(cat "$work/write.err")"
 }
 
 # issue_write DESC METHOD ENDPOINT [JSON]: an issue write. Issues describe the
@@ -441,6 +482,8 @@ remediate() {
   [ "${#locks[@]}" = "$(jq length <<<"$lockjson")" ] || die "$repo: could not read the lockfile list"
 
   r_repo=$repo
+  # The App's bot login (`<app-slug>[bot]`) is what makes a PR or issue ours.
+  bot=${SWEEPER_BOT_LOGIN:-}
   r_locks=${#locks[@]}
   work=$(mktemp -d "${TMPDIR:-/tmp}/osv-remediate.XXXXXX")
   trap on_exit EXIT
@@ -450,6 +493,9 @@ remediate() {
   for p in "${locks[@]}"; do
     case $p in '' | /* | *..*) fail "unsafe lockfile path $p" ;; esac
   done
+
+  [ -n "$bot" ] || fail "SWEEPER_BOT_LOGIN is not set"
+  case $bot in *'[bot]') ;; *) fail "SWEEPER_BOT_LOGIN is not a bot login: $bot" ;; esac
 
   # 1. Toolchain: the versions the repository declares.
   local nv got want lockname
@@ -491,20 +537,24 @@ remediate() {
   r_pkgs=$(jq '[.results[].packages[]?] | length' "$work/before.json")
   r_findings=$(jq .count "$work/findings.json")
 
-  local items numbers n
+  local items n
   items=$(get "repos/$full/issues?labels=$LABEL&state=open&per_page=100" --paginate --jq '.[]') ||
     fail "could not list open $LABEL items: $(api_err)"
   items=$(printf '%s' "$items" | jq -s -c .) || fail "open $LABEL items are not valid JSON"
-  # An issue is the sweeper's only when a bot opened it and it carries the
-  # marker write_issue adds; anything else with the label is a person's.
-  open_issues=$(jq -c --arg m "$ISSUE_MARKER" \
-    '[.[] | select(.pull_request == null and .user.type == "Bot" and ((.body // "") | contains($m))) | .number]' <<<"$items")
+  # An issue is the sweeper's only when this App's bot opened it and it carries
+  # the marker write_issue adds; anything else with the label is someone
+  # else's. Issues get their label at creation, so listing by label is safe.
+  open_issues=$(jq -c --arg m "$ISSUE_MARKER" --arg bot "$bot" \
+    '[.[] | select(.pull_request == null and .user.login == $bot and ((.body // "") | contains($m))) | .number]' <<<"$items") ||
+    fail "open $LABEL items are not valid JSON"
   for n in $(jq -r --argjson own "$open_issues" '.[] | select(.pull_request == null) | .number | select(. as $x | $own | index($x) | not)' <<<"$items"); do
     note "#$n carries the $LABEL label but is not a sweeper issue; leaving it alone"
   done
-  numbers=$(jq -r '.[] | select(.pull_request != null) | .number' <<<"$items")
-  # shellcheck disable=SC2086 # PR numbers, one word each
-  pr_heads $numbers
+  # PRs are found by author and branch, never by label.
+  items=$(get "repos/$full/pulls?state=open&per_page=100" --paginate --jq '.[]') ||
+    fail "could not list open PRs: $(api_err)"
+  items=$(printf '%s' "$items" | jq -s -c .) || fail "open PRs are not valid JSON"
+  own_prs <<<"$items"
   open_prs=$heads
 
   # 4. Clean: nothing to fix, so nothing of ours stays open.
@@ -605,23 +655,18 @@ remediate() {
   for ((i = 0; i < len; i++)); do
     if same_content "$(jq -r ".[$i].sha" <<<"$open_prs")"; then
       n=$(jq -r ".[$i].number" <<<"$open_prs")
-      # An earlier run whose arm failed left this PR unarmed; arm it now, or
-      # the run would report green over a PR that can never merge.
+      # An earlier run whose arm or label failed left this PR unarmed, and
+      # any PR it was to supersede still open; finish that work now, or the
+      # run would report green over a PR that can never merge.
       if [ "$base" = "$default_branch" ] && [ "$(jq -r ".[$i].armed" <<<"$open_prs")" != true ]; then
-        attempt "re-arm auto-merge on #$n" gh pr merge "$n" -R "$full" --squash --auto --delete-branch ||
-          fail "arm failed for pr #$n: $(cat "$work/write.err")"
+        arm "$n"
       fi
+      close_prs "$(jq -c --argjson n "$n" 'map(select(.number != $n))' <<<"$open_prs")" "superseded by #$n"
       disarm_dependabot "#$n"
       finish "unchanged pr #$n"
     fi
   done
-  items=$(get "repos/$full/issues?labels=$LABEL&state=closed&since=$before_iso&per_page=100" --paginate --jq '.[]') ||
-    fail "could not list closed $LABEL items: $(api_err)"
-  numbers=$(printf '%s' "$items" | jq -s -r --argjson cut $((now - SOAK)) \
-    '.[] | select(.pull_request != null and .pull_request.merged_at == null and (.closed_at | fromdate) >= $cut) | .number') ||
-    fail "closed $LABEL items are not valid JSON"
-  # shellcheck disable=SC2086 # PR numbers, one word each
-  pr_heads $numbers
+  closed_own_prs
   len=$(jq length <<<"$heads")
   for ((i = 0; i < len; i++)); do
     if same_content "$(jq -r ".[$i].sha" <<<"$heads")"; then
@@ -655,14 +700,20 @@ remediate() {
     case $pr in '' | *[!0-9]*) abandon_branch "$branch" "PR creation returned no number" ;; esac
     pr="#$pr"
   fi
-  ghw "label PR $pr" POST "repos/$full/issues/${pr#\#}/labels" "$(jq -nc --arg l "$LABEL" '{labels: [$l]}')"
-  if [ "$base" = "$default_branch" ]; then
-    attempt "arm auto-merge on $pr" gh pr merge "${pr#\#}" -R "$full" --squash --auto --delete-branch || fail "arm failed for pr $pr: $(cat "$work/write.err")"
-  else
+  if [ "$base" != "$default_branch" ]; then
     printf 'would: arm auto-merge (base is not the default branch)\n' >&2
+  elif [ "$dry" = 1 ]; then
+    attempt "arm auto-merge on $pr" :
+  else
+    arm "${pr#\#}"
   fi
   close_prs "$open_prs" "superseded by $pr"
   disarm_dependabot "$pr"
+  # The label is for people; the next run finds this PR by author and branch,
+  # so a failed label-add strands nothing.
+  jq -nc --arg l "$LABEL" '{labels: [$l]}' >"$work/label.json" || fail "could not build the label request"
+  attempt "label PR $pr" gh api -X POST "repos/$full/issues/${pr#\#}/labels" --input "$work/label.json" ||
+    fail "label failed for pr $pr: $(cat "$work/write.err")"
   finish "pr $pr"
 }
 
