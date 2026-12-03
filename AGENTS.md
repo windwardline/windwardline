@@ -32,6 +32,7 @@ gate: bash tests/preview-telemetry-check-test.sh
 gate: ruby tests/media-provenance-test.rb
 gate: ruby tests/supabase-grants-test.rb
 gate: bash tests/strip-ai-provenance-test.sh
+gate: bash tests/scratch-clone-test.sh
 gate: git diff --check
 release: bash tests/fleet-conformance-test.sh
 cadence: bash scripts/fleet-conformance.sh
