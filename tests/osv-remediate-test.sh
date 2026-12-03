@@ -123,7 +123,9 @@ emit() {
 }
 notfound() { echo "gh: Not Found (HTTP 404)" >&2; exit 1; }
 case $endpoint in
-  installation/repositories*) emit "$GH_FIX/repos.json" ;;
+  installation/repositories*)
+    emit "$GH_FIX/repos.json"
+    if [ -e "$GH_FIX/repos.fail" ]; then echo "gh: Bad Gateway (HTTP 502)" >&2; exit 1; fi ;;
   repos/*/*/git/trees/*)
     name=$(printf '%s' "$endpoint" | cut -d/ -f3)
     if [ -e "$GH_FIX/tree-$name.409" ]; then echo "gh: Git Repository is empty. (HTTP 409)" >&2; exit 1; fi
@@ -286,6 +288,14 @@ tree_fetch_failure_is_not_skipped() {
   check_fail 'tree 404 is exit 1 naming the repo' "$rc" 1 "$err" 'mimic'
 }
 
+installation_listing_failure_fails() {
+  fresh_fix
+  : >"$TMP/fx/repos.fail"
+  discover
+  check_fail 'listing fails after one page: exit 1 with a message' "$rc" 1 "$err" 'could not list installation repositories'
+  check 'listing fails after one page: no partial output' "$out" ''
+}
+
 dispatcher_usage() {
   rc=0
   bash "$SWEEP" remediate 2>"$TMP/derr" || rc=$?
@@ -317,6 +327,7 @@ discover_single_repo
 pnpm_needs_package_manager
 no_declared_node_major_errors
 tree_fetch_failure_is_not_skipped
+installation_listing_failure_fails
 dispatcher_usage
 "
 
