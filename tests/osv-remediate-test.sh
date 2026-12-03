@@ -337,6 +337,9 @@ make_remediate_stubs() {
 if [ "$1" = pr ] && [ "$2" = merge ]; then
   shift 2
   printf 'pr merge %s\n' "$*" >>"$GH_LOG"
+  case " $* " in
+    *' --auto '*) if [ -n "${GH_MERGE_FAIL:-}" ]; then echo 'GraphQL: auto-merge refused' >&2; exit 1; fi ;;
+  esac
   exit 0
 fi
 [ "$1" = api ] || { printf '%s\n' "$*" >>"$GH_LOG"; echo "stub gh: unexpected: $*" >&2; exit 2; }
@@ -413,9 +416,24 @@ printf 'pnpm %s\n' "$*" >>"$TOOL_LOG"
 if [ -n "${GH_TOKEN+x}${GITHUB_TOKEN+x}${GH_ENTERPRISE_TOKEN+x}" ]; then echo "TOKEN-SEEN pnpm $1" >>"$TOOL_LOG"; fi
 case $1 in
   --version) echo "$PNPM_VERSION" ;;
-  update) ;;
+  update)
+    # Real pnpm rewrites a direct dependency's range in package.json unless
+    # --no-save is given.
+    case " $* " in
+      *' --no-save '*) ;;
+      *) sed -i.bak 's/"\^7\.0\.0"/"^7.1.0"/' package.json && rm -f package.json.bak ;;
+    esac
+    if [ -n "${PNPM_AFTER:-}" ]; then cp "$PNPM_AFTER" pnpm-lock.yaml; fi ;;
   *) echo "stub pnpm: unexpected $*" >&2; exit 2 ;;
 esac
+STUB
+  # git: logs argv and the LFS smudge setting to $GIT_LOG, then runs real git.
+  local real_git
+  real_git=$(command -v git)
+  cat >"$TMP/rbin/git" <<STUB
+#!/bin/bash
+printf '%s\n' "git LFS_SKIP=\${GIT_LFS_SKIP_SMUDGE:-unset} \$*" >>"\$GIT_LOG"
+exec "$real_git" "\$@"
 STUB
   cat >"$TMP/rbin/node" <<'STUB'
 #!/bin/bash
@@ -503,6 +521,8 @@ reset_case() {
   echo '{}' >"$NPM_TIME"
   NODE_VERSION=v24.11.1
   PNPM_VERSION=10.34.5
+  PNPM_AFTER=
+  GH_MERGE_FAIL=
 }
 
 # published_days_ago VERSION DAYS: registry time for VERSION, DAYS before NOW.
@@ -515,9 +535,11 @@ remediate() {
   : >"$TMP/gh.log"
   : >"$TMP/gh.bodies"
   : >"$TMP/tool.log"
+  : >"$TMP/git.log"
   rm -f "$TMP/clone-config"
   rc=0
   out=$(cd "$TMP" && env GH_TOKEN="$TOKEN" GITHUB_TOKEN="$TOKEN" GH_ENTERPRISE_TOKEN="$TOKEN" CLONE_CONFIG="$TMP/clone-config" GH_LOG="$TMP/gh.log" GH_BODIES="$TMP/gh.bodies" GH_RESP="$TMP/resp" \
+    GIT_LOG="$TMP/git.log" GH_MERGE_FAIL="$GH_MERGE_FAIL" PNPM_AFTER="$PNPM_AFTER" \
     GH_ROUTES_CASE="$TMP/routes.case" GH_ROUTES_DEFAULT="$TMP/routes.default" TOOL_LOG="$TMP/tool.log" \
     OSV_BEFORE="$OSV_BEFORE" OSV_AFTER="$OSV_AFTER" OSV_MARKER="$OSV_MARKER" OSV_RC="$OSV_RC" OSV_GARBAGE="$OSV_GARBAGE" \
     NPM_AFTER="$NPM_AFTER" NPM_TOUCH="$NPM_TOUCH" NPM_VIEW_FAIL="$NPM_VIEW_FAIL" NPM_TIME="$NPM_TIME" \
@@ -566,8 +588,8 @@ fixable_opens_one_pr_and_arms_automerge() {
   remediate "$CRAFT"
   check 'fixable: exit 0' "$rc" 0
   check 'fixable: summary line' "$out" "$(printf 'craft\t1\t3\t1\tpr #90')"
-  has 'fixable: npm update under a 7-day --before' "$TMP/tool.log" \
-    '^npm update cross-spawn --package-lock-only --ignore-scripts --before=2026-11-26T14:07:00Z$'
+  has 'fixable: npm update under a 7-day --before, pinned registry' "$TMP/tool.log" \
+    '^npm update cross-spawn --package-lock-only --ignore-scripts --before=2026-11-26T14:07:00Z --registry=https://registry.npmjs.org/$'
   check 'fixable: dated branch pushed' "$(remote_branches craft)" "$BRANCH main throwaway "
   check 'fixable: only package-lock.json changed' \
     "$(tgit -C "$TMP/remotes/craft.git" diff --name-only main "$BRANCH")" 'package-lock.json'
@@ -612,7 +634,7 @@ soak_files_issue_with_clear_date() {
   published_days_ago 7.1.0 2
   remediate "$PATHFINDER"
   check 'soak pnpm: exit 0' "$rc" 0
-  has 'soak pnpm: pnpm update -r --lockfile-only, no scripts, no pnpmfile' "$TMP/tool.log" '^pnpm update -r cross-spawn --lockfile-only --ignore-scripts --ignore-pnpmfile$'
+  has 'soak pnpm: pnpm update -r --lockfile-only --no-save, no scripts, no pnpmfile, pinned registry' "$TMP/tool.log" '^pnpm update -r cross-spawn --lockfile-only --no-save --ignore-scripts --ignore-pnpmfile --registry=https://registry.npmjs.org/$'
   has 'soak pnpm: clear date from the registry' "$TMP/gh.bodies" 'in 7-day soak until 2026-12-08'
   lacks 'soak pnpm: no PR' "$TMP/gh.log" 'pulls$'
 }
@@ -700,10 +722,13 @@ toolchain_mismatch_errors() {
   action 'pnpm mismatch: error' 'error: toolchain: pnpm 10.0.0, repo declares 10.34.5'
 }
 
-# open_pr_with_blob SHA: a labelled open PR #12 whose package-lock.json is SHA.
+# open_pr_with_blob SHA [unarmed]: a labelled open PR #12 whose
+# package-lock.json is SHA, armed for auto-merge unless told otherwise.
 open_pr_with_blob() {
+  local armed='"auto_merge":{"merge_method":"squash"},'
+  [ "${2:-}" = unarmed ] && armed='"auto_merge":null,'
   respond open '[{"number":12,"pull_request":{"merged_at":null}}]'
-  respond pull12 '{"number":12,"user":{"type":"Bot"},"head":{"ref":"fleet/osv-remediation-20261202","sha":"bbb222","repo":{"full_name":"windwardline/craft"}},"base":{"ref":"main"}}'
+  respond pull12 '{"number":12,"user":{"type":"Bot"},'"$armed"'"head":{"ref":"fleet/osv-remediation-20261202","sha":"bbb222","repo":{"full_name":"windwardline/craft"}},"base":{"ref":"main"}}'
   respond blob12 "{\"sha\":\"$1\"}"
   route GET 'repos/windwardline/craft/issues?labels=osv-remediation&state=open*' 200 open
   route GET 'repos/windwardline/craft/pulls/12' 200 pull12
@@ -829,7 +854,7 @@ repo_tooling_never_sees_token() {
   NPM_AFTER=
   published_days_ago 7.1.0 2
   remediate "$CRAFT"
-  has 'tooling token: npm view ran' "$TMP/tool.log" '^npm view cross-spawn time --json$'
+  has 'tooling token: npm view ran' "$TMP/tool.log" '^npm view cross-spawn time --json --registry=https://registry.npmjs.org/$'
   lacks 'tooling token: npm view never sees a token' "$TMP/tool.log" 'TOKEN-SEEN'
   reset_case pnpm
   OSV_MARKER='7.0.6'
@@ -905,6 +930,121 @@ ref_run_leaves_issue_alone() {
     *) not_ok "ref run, clean: $err" ;; esac
 }
 
+label_failure_pushes_nothing() {
+  reset_case
+  route GET 'repos/windwardline/craft/labels/osv-remediation' 500 none
+  remediate "$CRAFT"
+  check 'label failure: exit 1' "$rc" 1
+  action 'label failure: error' 'error: could not read label osv-remediation: gh: stub refusal (HTTP 500)'
+  check 'label failure: nothing pushed' "$(remote_branches craft)" 'main throwaway '
+  lacks 'label failure: no writes' "$TMP/gh.log" "$WRITES"
+}
+
+pr_creation_failure_deletes_branch() {
+  reset_case
+  route POST 'repos/windwardline/craft/pulls' 422 none
+  remediate "$CRAFT"
+  check 'PR creation failure: exit 1' "$rc" 1
+  action 'PR creation failure: error says the branch went' \
+    "error: open PR failed: gh: stub refusal (HTTP 422); pushed branch $BRANCH deleted"
+  check 'PR creation failure: the pushed branch is gone' "$(remote_branches craft)" 'main throwaway '
+}
+
+arm_failure_is_error() {
+  reset_case
+  GH_MERGE_FAIL=1
+  remediate "$CRAFT"
+  check 'arm failure: exit 1' "$rc" 1
+  action 'arm failure: error names the PR' 'error: arm failed for pr #90: GraphQL: auto-merge refused'
+  has 'arm failure: the PR was labelled first' "$TMP/gh.log" '^api POST repos/windwardline/craft/issues/90/labels$'
+}
+
+unchanged_unarmed_pr_is_rearmed() {
+  reset_case
+  open_pr_with_blob "$(git hash-object "$RFIX/lock-after.json")" unarmed
+  remediate "$CRAFT"
+  check 'unarmed open PR: exit 0' "$rc" 0
+  action 'unarmed open PR: unchanged' 'unchanged pr #12'
+  has 'unarmed open PR: re-armed' "$TMP/gh.log" '^pr merge 12 -R windwardline/craft --squash --auto --delete-branch$'
+  reset_case
+  open_pr_with_blob "$(git hash-object "$RFIX/lock-after.json")" unarmed
+  GH_MERGE_FAIL=1
+  remediate "$CRAFT"
+  check 'unarmed open PR, re-arm fails: exit 1' "$rc" 1
+  action 'unarmed open PR, re-arm fails: error' 'error: arm failed for pr #12: GraphQL: auto-merge refused'
+}
+
+pnpm_direct_dep_fix_keeps_manifest() {
+  reset_case pnpm
+  OSV_MARKER='7.0.6'
+  PNPM_AFTER=$RFIX/pnpm-lock-after.yaml
+  remediate "$PATHFINDER"
+  check 'pnpm direct dep: exit 0' "$rc" 0
+  action 'pnpm direct dep: a PR' 'pr #90'
+  check 'pnpm direct dep: only pnpm-lock.yaml changed' \
+    "$(tgit -C "$TMP/remotes/pathfinder.git" diff --name-only main "$BRANCH")" 'pnpm-lock.yaml'
+}
+
+zero_package_scan_is_error() {
+  reset_case
+  OSV_BEFORE=$ROOT/tests/fixtures/osv/clean.json
+  respond open '[{"number":12,"pull_request":{"merged_at":null}}]'
+  respond pull12 '{"number":12,"user":{"type":"Bot"},"head":{"ref":"fleet/osv-remediation-20261201","sha":"aaa111","repo":{"full_name":"windwardline/craft"}},"base":{"ref":"main"}}'
+  route GET 'repos/windwardline/craft/issues?labels=osv-remediation&state=open*' 200 open
+  route GET 'repos/windwardline/craft/pulls/12' 200 pull12
+  remediate "$CRAFT"
+  check 'zero packages: exit 1' "$rc" 1
+  action 'zero packages: error, never clean' 'error: package-lock.json scanned 0 packages'
+  lacks 'zero packages: nothing closed' "$TMP/gh.log" "$WRITES"
+}
+
+auth_header_scoped_to_github() {
+  reset_case
+  remediate "$CRAFT"
+  check 'auth header: exit 0' "$rc" 0
+  has 'auth header: clone carries the github.com-scoped header' "$TMP/git.log" \
+    '^git LFS_SKIP=1 -c http\.https://github\.com/\.extraHeader=Authorization: basic [^ ]+ -c filter\.lfs\.smudge= -c filter\.lfs\.process= -c filter\.lfs\.required=false clone '
+  has 'auth header: push carries the scoped header' "$TMP/git.log" \
+    '^git LFS_SKIP=[^ ]+ -c http\.https://github\.com/\.extraHeader=Authorization: basic [^ ]+ -C [^ ]+ push '
+  lacks 'auth header: never the unscoped key' "$TMP/git.log" 'http\.extraHeader='
+  lacks 'auth header: the raw token never in argv' "$TMP/git.log" "$TOKEN"
+}
+
+dependabot_unarmed_pr_left_alone() {
+  reset_case
+  respond prs '[{"number":58,"user":{"login":"dependabot[bot]"},"auto_merge":null,"base":{"ref":"main"}}]'
+  respond files58 '[{"filename":"package-lock.json"}]'
+  route GET 'repos/windwardline/craft/pulls?state=open*' 200 prs
+  route GET 'repos/windwardline/craft/pulls/58/files*' 200 files58
+  remediate "$CRAFT"
+  check 'dependabot unarmed: exit 0' "$rc" 0
+  lacks 'dependabot unarmed: never disarmed or commented' "$TMP/gh.log" '^pr merge 58|issues/58/'
+  case $err in *'#58 touches a scanned lockfile; auto-merge is not armed'*) ok 'dependabot unarmed: says so' ;;
+    *) not_ok "dependabot unarmed: no note: $err" ;; esac
+}
+
+unchanged_path_disarms_newly_armed_dependabot() {
+  reset_case
+  open_pr_with_blob "$(git hash-object "$RFIX/lock-after.json")"
+  respond prs '[{"number":55,"user":{"login":"dependabot[bot]"},"auto_merge":{"merge_method":"squash"},"base":{"ref":"main"}}]'
+  respond files55 '[{"filename":"package-lock.json"}]'
+  route GET 'repos/windwardline/craft/pulls?state=open*' 200 prs
+  route GET 'repos/windwardline/craft/pulls/55/files*' 200 files55
+  remediate "$CRAFT"
+  check 'unchanged + dependabot: exit 0' "$rc" 0
+  action 'unchanged + dependabot: unchanged' 'unchanged pr #12'
+  has 'unchanged + dependabot: armed lockfile PR disarmed' "$TMP/gh.log" '^pr merge 55 -R windwardline/craft --disable-auto$'
+  has 'unchanged + dependabot: comment names our PR' "$TMP/gh.bodies" '#12 from the fleet OSV sweeper'
+}
+
+remediate_unsupported_lockfile_errors() {
+  reset_case
+  remediate '{"repo":"craft","default_branch":"main","lockfiles":["yarn.lock"],"node_major":"24","package_manager":"npm"}'
+  check 'remediate unsupported lockfile: exit 1' "$rc" 1
+  action 'remediate unsupported lockfile: error' 'error: unsupported lockfile yarn.lock for npm'
+  lacks 'remediate unsupported lockfile: nothing cloned' "$TMP/git.log" ' clone '
+}
+
 # run_mutant CASE SCRIPT: run CASE against SCRIPT with its output hidden and
 # its results kept out of the totals; sets mutant_failures.
 run_mutant() {
@@ -975,7 +1115,47 @@ mutation_empty_population() {
     not_ok 'mutation (b) survived'
   fi
 }
+# mutate NAME FROM TO CASE: replace the single line-fragment FROM with TO in a
+# copy of scripts/, prove it landed, and run CASE against the copy.
+mutate() {
+  local m=$TMP/mut-$1 before after
+  copy_scripts "$m"
+  before=$(grep -cF -- "$2" "$m/osv-remediate.sh")
+  FROM=$2 TO=$3 perl -0pi -e 's/\Q$ENV{FROM}\E/$ENV{TO}/' "$m/osv-remediate.sh"
+  after=$(grep -cF -- "$2" "$m/osv-remediate.sh")
+  if [ "$before" -ne 1 ] || [ "$after" -ne 0 ]; then
+    not_ok "mutation ($1) did not land: $before before, $after after"
+    mutant_failures=-1
+    return
+  fi
+  run_mutant "$4" "$m/osv-remediate.sh"
+}
 
+# Mutation (d): a failed arm that is not an error is caught.
+# shellcheck disable=SC2016 # the fragments are script text, not expansions
+mutation_arm_failure() {
+  mutate d ' || fail "arm failed for pr $pr: $(cat "$work/write.err")"' '' arm_failure_is_error
+  [ "$mutant_failures" -lt 0 ] && return
+  if [ "$mutant_failures" -gt 0 ]; then ok 'mutation (d): a swallowed arm failure is caught by arm_failure_is_error'
+  else not_ok 'mutation (d) survived'; fi
+}
+
+# Mutation (e): without the zero-package check an empty scan reads clean.
+# shellcheck disable=SC2016 # the fragment is script text, not an expansion
+mutation_zero_packages() {
+  mutate e '|| fail "$p scanned 0 packages"' '|| :' zero_package_scan_is_error
+  [ "$mutant_failures" -lt 0 ] && return
+  if [ "$mutant_failures" -gt 0 ]; then ok 'mutation (e): an empty scan read as clean is caught by zero_package_scan_is_error'
+  else not_ok 'mutation (e) survived'; fi
+}
+
+# Mutation (f): an unscoped extraHeader is caught.
+mutation_unscoped_header() {
+  mutate f 'http.https://github.com/.extraHeader' 'http.extraHeader' auth_header_scoped_to_github
+  [ "$mutant_failures" -lt 0 ] && return
+  if [ "$mutant_failures" -gt 0 ]; then ok 'mutation (f): an unscoped auth header is caught by auth_header_scoped_to_github'
+  else not_ok 'mutation (f) survived'; fi
+}
 
 CASES="
 classify_fixable
@@ -1022,9 +1202,22 @@ token_never_printed
 repo_tooling_never_sees_token
 foreign_labelled_pr_and_issue_untouched
 ref_run_leaves_issue_alone
+label_failure_pushes_nothing
+pr_creation_failure_deletes_branch
+arm_failure_is_error
+unchanged_unarmed_pr_is_rearmed
+pnpm_direct_dep_fix_keeps_manifest
+zero_package_scan_is_error
+auth_header_scoped_to_github
+dependabot_unarmed_pr_left_alone
+unchanged_path_disarms_newly_armed_dependabot
+remediate_unsupported_lockfile_errors
 mutation_lockfile_only_check
 mutation_empty_population
 mutation_tooling_token
+mutation_arm_failure
+mutation_zero_packages
+mutation_unscoped_header
 "
 
 for c in $CASES; do "$c"; done

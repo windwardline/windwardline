@@ -146,8 +146,14 @@ on_exit() {
 untrusted() { env -u GH_TOKEN -u GITHUB_TOKEN -u GH_ENTERPRISE_TOKEN "$@"; }
 
 # authgit ARGS...: git with the token as a header for this command only, so no
-# URL or config on disk ever carries it.
-authgit() { git -c "http.extraHeader=Authorization: basic $auth" "$@"; }
+# URL or config on disk ever carries it. The header is scoped to
+# https://github.com/: an unscoped one would go to any host git contacts, such
+# as an LFS endpoint a repo's .lfsconfig names.
+authgit() { git -c "http.https://github.com/.extraHeader=Authorization: basic $auth" "$@"; }
+
+# Registry every resolution and publish time comes from, whatever the repo's
+# .npmrc or pnpm-workspace.yaml says.
+REGISTRY_FLAG=--registry=https://registry.npmjs.org/
 
 iso() { jq -nr --argjson t "$1" '$t | todate'; }
 day() { jq -nr --argjson t "$1" '$t | strftime("%Y-%m-%d")'; }
@@ -156,8 +162,10 @@ day() { jq -nr --argjson t "$1" '$t | strftime("%Y-%m-%d")'; }
 get() { gh api "$1" "${@:2}" 2>"$work/api.err" </dev/null; }
 api_err() { cat "$work/api.err"; }
 
-# write DESC CMD...: a network write. Under --dry-run it only prints `would:`.
-write() {
+# attempt DESC CMD...: a network write. Under --dry-run it only prints
+# `would:`. Returns the command's status; its output is in write.out and
+# write.err, for callers that must clean up before failing.
+attempt() {
   local desc=$1
   shift
   if [ "$dry" = 1 ]; then
@@ -165,8 +173,11 @@ write() {
     return 0
   fi
   note "$desc"
-  "$@" >"$work/write.out" 2>"$work/write.err" </dev/null || fail "$desc failed: $(cat "$work/write.err")"
+  "$@" >"$work/write.out" 2>"$work/write.err" </dev/null
 }
+
+# write DESC CMD...: a network write whose failure is the run's error.
+write() { attempt "$@" || fail "$1 failed: $(cat "$work/write.err")"; }
 
 # ghw DESC METHOD ENDPOINT [JSON]: a gh api write.
 ghw() {
@@ -187,6 +198,14 @@ take_number() {
   created=$(jq -r '.number // empty' "$work/write.out" 2>/dev/null) || created=
   case $created in '' | *[!0-9]*) fail "$1 returned no number" ;; esac
   created="#$created"
+}
+
+# abandon_branch BRANCH REASON: delete a branch this run pushed, then fail.
+abandon_branch() {
+  if attempt "delete pushed branch $1" authgit -C "$clone" push --quiet origin --delete "refs/heads/$1"; then
+    fail "$2; pushed branch $1 deleted"
+  fi
+  fail "$2; pushed branch $1 could not be deleted: $(cat "$work/write.err")"
 }
 
 comment() { ghw "comment on #$1" POST "repos/$full/issues/$1/comments" "$(jq -nc --arg b "$2" '{body: $b}')"; }
@@ -218,7 +237,8 @@ pr_heads() {
       note "#$n carries the $LABEL label but is not a sweeper PR into $base; leaving it alone"
       continue
     fi
-    heads=$(jq -c --argjson acc "$heads" '$acc + [{number, ref: .head.ref, sha: .head.sha}]' <<<"$pr") ||
+    heads=$(jq -c --argjson acc "$heads" \
+      '$acc + [{number, ref: .head.ref, sha: .head.sha, armed: (.auto_merge != null)}]' <<<"$pr") ||
       fail "PR #$n is not valid JSON"
   done
 }
@@ -262,6 +282,8 @@ scan() {
     esac
     vulns=$(jq -e '.results | if type == "array" then [.[].packages[]? | select((.vulnerabilities // []) | length > 0)] | length else error end' \
       "$work/scan.json" 2>/dev/null) || fail "scan of $p wrote no valid JSON"
+    # --all-packages lists every package, so zero means nothing was examined.
+    [ "$(jq '[.results[].packages[]?] | length' "$work/scan.json")" -gt 0 ] || fail "$p scanned 0 packages"
     if { [ "$rc" = 1 ] && [ "$vulns" = 0 ]; } || { [ "$rc" = 0 ] && [ "$vulns" != 0 ]; }; then
       fail "scan of $p: osv-scanner exit $rc disagrees with its JSON ($vulns vulnerable packages)"
     fi
@@ -312,7 +334,7 @@ write_issue() {
 # registry failure is named in the reason and recorded in registry_failed.
 soak_reason() {
   local times published epoch
-  if ! times=$(cd "$clone" && untrusted npm view "$1" time --json 2>"$work/npm.err" </dev/null); then
+  if ! times=$(cd "$clone" && untrusted npm view "$1" time --json "$REGISTRY_FLAG" 2>"$work/npm.err" </dev/null); then
     note "npm view $1 failed: $(cat "$work/npm.err")"
     reason='clear date unknown (registry error)'
     registry_failed+=" $1"
@@ -455,7 +477,9 @@ remediate() {
   [ -n "${GH_TOKEN:-}" ] || fail "GH_TOKEN is not set"
   auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\n') || fail "could not encode the token"
   [ -n "$auth" ] || fail "could not encode the token"
-  authgit clone --quiet --depth 1 --branch "$base" "https://github.com/$full.git" "$clone" \
+  # LFS content is never fetched: no smudge filter runs and no LFS host is asked.
+  GIT_LFS_SKIP_SMUDGE=1 authgit -c filter.lfs.smudge= -c filter.lfs.process= -c filter.lfs.required=false \
+    clone --quiet --depth 1 --branch "$base" "https://github.com/$full.git" "$clone" \
     2>"$work/git.err" </dev/null || fail "clone of $base failed: $(cat "$work/git.err")"
   local gitcfg
   gitcfg=$(cat "$clone/.git/config") || fail "could not read the clone's git config"
@@ -512,10 +536,10 @@ remediate() {
     mapfile -t pkgs <<<"$pkgs_s"
     dir=$(dirname "$p")
     if [ "$kind" = npm ]; then
-      (cd "$clone/$dir" && untrusted npm update "${pkgs[@]}" --package-lock-only --ignore-scripts --before="$before_iso") \
+      (cd "$clone/$dir" && untrusted npm update "${pkgs[@]}" --package-lock-only --ignore-scripts --before="$before_iso" "$REGISTRY_FLAG") \
         >"$work/update.out" 2>"$work/update.err" </dev/null || fail "npm update in $dir failed: $(tail -c 300 "$work/update.err")"
     else
-      (cd "$clone/$dir" && untrusted pnpm update -r "${pkgs[@]}" --lockfile-only --ignore-scripts --ignore-pnpmfile) \
+      (cd "$clone/$dir" && untrusted pnpm update -r "${pkgs[@]}" --lockfile-only --no-save --ignore-scripts --ignore-pnpmfile "$REGISTRY_FLAG") \
         >"$work/update.out" 2>"$work/update.err" </dev/null || fail "pnpm update in $dir failed: $(tail -c 300 "$work/update.err")"
     fi
   done
@@ -581,6 +605,12 @@ remediate() {
   for ((i = 0; i < len; i++)); do
     if same_content "$(jq -r ".[$i].sha" <<<"$open_prs")"; then
       n=$(jq -r ".[$i].number" <<<"$open_prs")
+      # An earlier run whose arm failed left this PR unarmed; arm it now, or
+      # the run would report green over a PR that can never merge.
+      if [ "$base" = "$default_branch" ] && [ "$(jq -r ".[$i].armed" <<<"$open_prs")" != true ]; then
+        attempt "re-arm auto-merge on #$n" gh pr merge "$n" -R "$full" --squash --auto --delete-branch ||
+          fail "arm failed for pr #$n: $(cat "$work/write.err")"
+      fi
       disarm_dependabot "#$n"
       finish "unchanged pr #$n"
     fi
@@ -599,26 +629,35 @@ remediate() {
     fi
   done
 
-  # New content: commit, push, open, arm, supersede.
+  # New content. Everything that can fail without writing (body, label, branch
+  # check) runs before the push; after it, a failed PR creation deletes the
+  # pushed branch so nothing is left that no run can reach.
   local branch existing title pr body
   branch="fleet/osv-remediation-$(jq -nr --argjson t "$now" '$t | strftime("%Y%m%d")')"
   existing=$(authgit -C "$clone" ls-remote --heads origin "refs/heads/$branch" 2>"$work/git.err") ||
     fail "could not list remote branches: $(cat "$work/git.err")"
   [ -z "$existing" ] || fail "branch $branch already exists on the remote"
   title="fix(deps): remediate $r_findings OSV finding(s)"
+  pr_body
+  ensure_label
   git -C "$clone" checkout -q -b "$branch" 2>"$work/git.err" || fail "could not branch: $(cat "$work/git.err")"
   git -C "$clone" add -- "${changed[@]}" 2>"$work/git.err" || fail "could not stage: $(cat "$work/git.err")"
   git -C "$clone" commit -q -m "$title" 2>"$work/git.err" || fail "could not commit: $(cat "$work/git.err")"
   write "push $branch" authgit -C "$clone" push --quiet origin "HEAD:refs/heads/$branch"
-  ensure_label
-  pr_body
-  ghw "open PR $title" POST "repos/$full/pulls" \
-    "$(jq -nc --arg t "$title" --arg h "$branch" --arg b "$base" --arg body "$body" '{title: $t, head: $h, base: $b, body: $body}')"
-  take_number "PR creation"
-  pr=$created
+  jq -nc --arg t "$title" --arg h "$branch" --arg b "$base" --arg body "$body" \
+    '{title: $t, head: $h, base: $b, body: $body}' >"$work/pr.json" || fail "could not build the PR request"
+  attempt "open PR $title" gh api -X POST "repos/$full/pulls" --input "$work/pr.json" ||
+    abandon_branch "$branch" "open PR failed: $(cat "$work/write.err")"
+  if [ "$dry" = 1 ]; then
+    pr='(dry run)'
+  else
+    pr=$(jq -r '.number // empty' "$work/write.out" 2>/dev/null) || pr=
+    case $pr in '' | *[!0-9]*) abandon_branch "$branch" "PR creation returned no number" ;; esac
+    pr="#$pr"
+  fi
   ghw "label PR $pr" POST "repos/$full/issues/${pr#\#}/labels" "$(jq -nc --arg l "$LABEL" '{labels: [$l]}')"
   if [ "$base" = "$default_branch" ]; then
-    write "arm auto-merge on $pr" gh pr merge "${pr#\#}" -R "$full" --squash --auto --delete-branch
+    attempt "arm auto-merge on $pr" gh pr merge "${pr#\#}" -R "$full" --squash --auto --delete-branch || fail "arm failed for pr $pr: $(cat "$work/write.err")"
   else
     printf 'would: arm auto-merge (base is not the default branch)\n' >&2
   fi
