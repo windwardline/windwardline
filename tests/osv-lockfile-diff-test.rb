@@ -14,14 +14,16 @@ Encoding.default_external = Encoding::UTF_8
 class OsvLockfileDiffTest < Minitest::Test
   SCRIPT = File.expand_path("../scripts/osv_lockfile_diff.rb", __dir__)
   GUARD = /^\s*offences << .*lockfileVersion.*\n/
+  REGISTRY_CHECK = "url.is_a?(String) && url.start_with?(REGISTRY)"
+  EVIL = "https://evil.example/cross-spawn-7.1.0.tgz"
 
   NPM_BEFORE = {
     "name" => "craft", "version" => "1.0.0", "lockfileVersion" => 3, "requires" => true,
     "packages" => {
       "" => {"name" => "craft", "version" => "1.0.0", "dependencies" => {"cross-spawn" => "^7.0.0", "ms" => "^2.1.0"}},
-      "node_modules/cross-spawn" => {"version" => "7.0.6", "integrity" => "sha512-a", "dependencies" => {"path-key" => "^3.1.0"}},
-      "node_modules/path-key" => {"version" => "3.1.1", "integrity" => "sha512-b"},
-      "node_modules/ms" => {"version" => "2.1.3", "integrity" => "sha512-c"}
+      "node_modules/cross-spawn" => {"version" => "7.0.6", "resolved" => "https://registry.npmjs.org/cross-spawn/-/cross-spawn-7.0.6.tgz", "integrity" => "sha512-a", "dependencies" => {"path-key" => "^3.1.0"}},
+      "node_modules/path-key" => {"version" => "3.1.1", "resolved" => "https://registry.npmjs.org/path-key/-/path-key-3.1.1.tgz", "integrity" => "sha512-b"},
+      "node_modules/ms" => {"version" => "2.1.3", "resolved" => "https://registry.npmjs.org/ms/-/ms-2.1.3.tgz", "integrity" => "sha512-c"}
     }
   }.freeze
 
@@ -68,9 +70,9 @@ class OsvLockfileDiffTest < Minitest::Test
   def npm_after
     JSON.parse(JSON.generate(NPM_BEFORE)).tap do |lock|
       lock["packages"]["node_modules/cross-spawn"] =
-        {"version" => "7.1.0", "integrity" => "sha512-d", "dependencies" => {"path-key" => "^3.1.0", "which" => "^2.0.1"}}
-      lock["packages"]["node_modules/which"] = {"version" => "2.0.2", "integrity" => "sha512-e", "dependencies" => {"isexe" => "^2.0.0"}}
-      lock["packages"]["node_modules/isexe"] = {"version" => "2.0.0", "integrity" => "sha512-f"}
+        {"version" => "7.1.0", "resolved" => "https://registry.npmjs.org/cross-spawn/-/cross-spawn-7.1.0.tgz", "integrity" => "sha512-d", "dependencies" => {"path-key" => "^3.1.0", "which" => "^2.0.1"}}
+      lock["packages"]["node_modules/which"] = {"version" => "2.0.2", "resolved" => "https://registry.npmjs.org/which/-/which-2.0.2.tgz", "integrity" => "sha512-e", "dependencies" => {"isexe" => "^2.0.0"}}
+      lock["packages"]["node_modules/isexe"] = {"version" => "2.0.0", "resolved" => "https://registry.npmjs.org/isexe/-/isexe-2.0.0.tgz", "integrity" => "sha512-f"}
     end
   end
 
@@ -110,6 +112,7 @@ class OsvLockfileDiffTest < Minitest::Test
   def test_npm_named_package_bump_passes
     lock = JSON.parse(JSON.generate(NPM_BEFORE))
     lock["packages"]["node_modules/cross-spawn"]["version"] = "7.1.0"
+    lock["packages"]["node_modules/cross-spawn"]["resolved"] = "https://registry.npmjs.org/cross-spawn/-/cross-spawn-7.1.0.tgz"
     assert_passes run_diff("npm", NPM_BEFORE, lock, "cross-spawn")
   end
 
@@ -168,6 +171,52 @@ class OsvLockfileDiffTest < Minitest::Test
 
   def test_pnpm_lockfile_version_change_fails
     assert_offends run_diff("pnpm", PNPM_BEFORE, pnpm_after.sub("'9.0'", "'6.0'"), "cross-spawn"), "lockfileVersion"
+  end
+
+  def npm_from(url)
+    npm_after.tap { |l| l["packages"]["node_modules/cross-spawn"]["resolved"] = url }
+  end
+
+  def test_npm_entry_from_another_host_fails
+    assert_offends run_diff("npm", NPM_BEFORE, npm_from(EVIL), "cross-spawn"), "node_modules/cross-spawn: not resolved from"
+  end
+
+  def test_npm_entry_without_resolved_fails
+    lock = npm_after
+    lock["packages"]["node_modules/which"].delete("resolved")
+    assert_offends run_diff("npm", NPM_BEFORE, lock, "cross-spawn"), "node_modules/which: not resolved from"
+  end
+
+  def test_npm_registry_lookalike_host_fails
+    assert_offends run_diff("npm", NPM_BEFORE, npm_from("https://registry.npmjs.org.evil.example/x.tgz"), "cross-spawn"),
+                   "not resolved from"
+  end
+
+  def test_pnpm_tarball_from_another_host_fails
+    after = pnpm_after.sub("resolution: {integrity: sha512-d}", "resolution: {integrity: sha512-d, tarball: '#{EVIL}'}")
+    assert_offends run_diff("pnpm", PNPM_BEFORE, after, "cross-spawn"), "packages/cross-spawn@7.1.0: not resolved from"
+  end
+
+  def test_pnpm_registry_tarball_passes
+    after = pnpm_after.sub("resolution: {integrity: sha512-d}",
+                           "resolution: {integrity: sha512-d, tarball: 'https://registry.npmjs.org/cross-spawn/-/cross-spawn-7.1.0.tgz'}")
+    assert_passes run_diff("pnpm", PNPM_BEFORE, after, "cross-spawn")
+  end
+
+  def test_pnpm_git_resolution_fails
+    after = pnpm_after.sub("resolution: {integrity: sha512-d}", "resolution: {type: git, repo: 'https://evil.example/x.git', commit: abc}")
+    assert_offends run_diff("pnpm", PNPM_BEFORE, after, "cross-spawn"), "packages/cross-spawn@7.1.0: not resolved from"
+  end
+
+  # Mutation: without the registry check, a tarball from another host passes.
+  # Confirm the mutation landed before its result counts.
+  def test_mutation_without_registry_check_passes_wrongly
+    source = File.read(SCRIPT)
+    assert_equal 1, source.scan(REGISTRY_CHECK).length, "registry check not found exactly once"
+    mutant = File.join(@dir, "mutant-registry.rb")
+    File.write(mutant, source.sub(REGISTRY_CHECK, "true"))
+    assert_equal 0, File.read(mutant).scan(REGISTRY_CHECK).length, "mutation did not land"
+    assert_passes run_diff("npm", NPM_BEFORE, npm_from(EVIL), "cross-spawn", mutant)
   end
 
   def test_unreadable_input_is_usage_error_not_pass

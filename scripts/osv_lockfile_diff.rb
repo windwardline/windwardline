@@ -6,8 +6,9 @@
 #
 #   osv_lockfile_diff.rb --kind npm|pnpm --before FILE --after FILE --allow a,b
 #
-# Passes when lockfileVersion is unchanged and every changed or added package
-# entry is a package named in --allow, or a package newly added as a dependency
+# Passes when lockfileVersion is unchanged, every changed or added entry comes
+# from https://registry.npmjs.org/, and every changed or added package entry is
+# a package named in --allow, or a package newly added as a dependency
 # of an allowed entry (transitively). Every other section must be identical.
 # Removed entries pass: a removal adds no code.
 #
@@ -27,6 +28,7 @@ module OsvLockfileDiff
   class Unreadable < StandardError; end
 
   DEP_KEYS = %w[dependencies optionalDependencies peerDependencies].freeze
+  REGISTRY = "https://registry.npmjs.org/"
 
   module_function
 
@@ -61,6 +63,24 @@ module OsvLockfileDiff
 
   # Entries are {label => [name, entry_hash, added?]}. Allowed: named in
   # allow, or added and a dependency of an allowed entry, to a fixpoint.
+  # The PR merges unattended, so every changed entry must come from the public
+  # registry: an npm `resolved` URL under it, or a pnpm `resolution` that is a
+  # tarball under it or integrity alone (pnpm then resolves from the registry).
+  def registry_url?(url)
+    url.is_a?(String) && url.start_with?(REGISTRY)
+  end
+
+  def npm_source_ok?(entry)
+    registry_url?(entry["resolved"])
+  end
+
+  def pnpm_source_ok?(resolution)
+    return false unless resolution.is_a?(Hash)
+    return registry_url?(resolution["tarball"]) if resolution.key?("tarball")
+
+    resolution.keys == ["integrity"]
+  end
+
   def offending_entries(changed, allow)
     allowed = changed.select { |_, (name, _, _)| allow.include?(name) }.keys
     loop do
@@ -86,6 +106,7 @@ module OsvLockfileDiff
         offences << "#{key.empty? ? '<root>' : key}: workspace entry changed"
       else
         changed[key] = [name, ap[key].is_a?(Hash) ? ap[key] : {}, !bp.key?(key)]
+        offences << "#{key}: not resolved from #{REGISTRY}" unless npm_source_ok?(changed[key][1])
       end
     end
     offences.concat(offending_entries(changed, allow).map { |k| "#{k}: changed, not a named package or its new dependency" })
@@ -100,6 +121,9 @@ module OsvLockfileDiff
       changed_keys(before[section], a).each do |key|
         entry = a[key].is_a?(Hash) ? a[key] : {}
         changed["#{section}/#{key}"] = [pnpm_name(key), entry, !(before[section] || {}).key?(key)]
+        if section == "packages" && !pnpm_source_ok?(entry["resolution"])
+          offences << "packages/#{key}: not resolved from #{REGISTRY}"
+        end
       end
     end
     offences.concat(offending_entries(changed, allow).map { |k| "#{k}: changed, not a named package or its new dependency" })

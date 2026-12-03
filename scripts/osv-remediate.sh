@@ -21,6 +21,7 @@ NODE_MAJOR_HELPER="$here/osv_node_major.rb"
 DIFF_HELPER="$here/osv_lockfile_diff.rb"
 OWNER=windwardline
 LABEL=osv-remediation
+ISSUE_MARKER='<!-- osv-remediation -->'
 SOAK=604800
 
 die() { printf 'osv-remediate: %s\n' "$*" >&2; exit 1; }
@@ -139,6 +140,15 @@ on_exit() {
   if [ "$summarized" = 0 ]; then summary "error: unexpected failure (exit $rc)"; exit 1; fi
 }
 
+# untrusted CMD...: run a tool that reads the cloned repo (its config, scripts,
+# pnpmfile) with every GitHub token removed from its environment. The App token
+# can write to the whole fleet; code from one repo must never see it.
+untrusted() { env -u GH_TOKEN -u GITHUB_TOKEN -u GH_ENTERPRISE_TOKEN "$@"; }
+
+# authgit ARGS...: git with the token as a header for this command only, so no
+# URL or config on disk ever carries it.
+authgit() { git -c "http.extraHeader=Authorization: basic $auth" "$@"; }
+
 iso() { jq -nr --argjson t "$1" '$t | todate'; }
 day() { jq -nr --argjson t "$1" '$t | strftime("%Y-%m-%d")'; }
 
@@ -191,17 +201,36 @@ ensure_label() {
     "$(jq -nc --arg n "$LABEL" '{name: $n, color: "d93f0b", description: "Opened by the fleet OSV remediation sweeper"}')"
 }
 
-# pr_heads NUMBERS...: `heads` becomes [{number, ref, sha}] for those PRs whose
-# base is $base. A ref run never touches PRs against another branch.
+# pr_heads NUMBERS...: `heads` becomes [{number, ref, sha}] for those PRs the
+# sweeper owns: opened by a bot from a fleet/osv-remediation-YYYYMMDD branch of
+# this repository, into $base. A label alone proves nothing (anyone can add it),
+# and a ref run never touches PRs against another branch.
 pr_heads() {
-  local n pr
+  local n pr owned
   heads='[]'
   for n in "$@"; do
     pr=$(get "repos/$full/pulls/$n") || fail "could not read PR #$n: $(api_err)"
-    heads=$(jq -c --arg b "$base" --argjson acc "$heads" \
-      'if .base.ref == $b then $acc + [{number, ref: .head.ref, sha: .head.sha}] else $acc end' <<<"$pr") ||
+    owned=$(jq -r --arg full "$full" --arg b "$base" \
+      '.user.type == "Bot" and .head.repo.full_name == $full and .base.ref == $b
+       and (.head.ref | test("^fleet/osv-remediation-[0-9]{8}$"))' <<<"$pr") ||
+      fail "PR #$n is not valid JSON"
+    if [ "$owned" != true ]; then
+      note "#$n carries the $LABEL label but is not a sweeper PR into $base; leaving it alone"
+      continue
+    fi
+    heads=$(jq -c --argjson acc "$heads" '$acc + [{number, ref: .head.ref, sha: .head.sha}]' <<<"$pr") ||
       fail "PR #$n is not valid JSON"
   done
+}
+
+# issue_write DESC METHOD ENDPOINT [JSON]: an issue write. Issues describe the
+# default branch, so a ref run only prints what it would do.
+issue_write() {
+  if [ "$base" != "$default_branch" ]; then
+    printf 'would: %s (ref run)\n' "$(scrub "$1")" >&2
+    return 0
+  fi
+  ghw "$@"
 }
 
 # close_prs HEADS MESSAGE: comment, close, and delete the branch of each PR.
@@ -225,7 +254,7 @@ scan() {
   : >"$work/scan.parts"
   for p in "${locks[@]}"; do
     rc=0
-    (cd "$clone" && osv-scanner scan --format=json --all-packages --lockfile="$p" "${cfg[@]}") \
+    (cd "$clone" && untrusted osv-scanner scan --format=json --all-packages --lockfile="$p" "${cfg[@]}") \
       >"$work/scan.json" 2>"$work/scan.err" </dev/null || rc=$?
     case $rc in
       0 | 1) ;;
@@ -254,18 +283,23 @@ write_issue() {
   local n title body existing
   n=$(jq length <<<"$1")
   title="OSV remediation: $n finding(s) need a person"
-  body=$(jq -r --arg base "$base" --arg at "$(iso "$now")" '
+  body=$(jq -r --arg base "$base" --arg at "$(iso "$now")" --arg marker "$ISSUE_MARKER" '
     "The fleet OSV sweeper cannot fix these findings on `\($base)` with a lockfile-only PR.\n\n"
     + "| Advisory | Package | Version | Lockfiles | Reason |\n|---|---|---|---|---|\n"
     + (map("| \(.ids | join(", ")) | \(.package) | \(.version) | \(.lockfiles | join(", ")) | \(.reason) |") | join("\n"))
-    + "\n\nScanned \($at). Each run rewrites this issue; the first clean scan of `\($base)` closes it."' <<<"$1") ||
+    + "\n\nScanned \($at). Each run rewrites this issue; the first clean scan of `\($base)` closes it.\n\n"
+    + $marker' <<<"$1") ||
     fail "could not build the issue body"
-  ensure_label
   existing=$(jq -r 'first(.[]) // empty' <<<"$open_issues")
+  if [ "$base" = "$default_branch" ]; then ensure_label; fi
   if [ -n "$existing" ]; then
-    ghw "update issue #$existing" PATCH "repos/$full/issues/$existing" \
+    issue_write "update issue #$existing" PATCH "repos/$full/issues/$existing" \
       "$(jq -nc --arg t "$title" --arg b "$body" '{title: $t, body: $b}')"
     issue_ref="#$existing"
+    if [ "$base" != "$default_branch" ]; then issue_ref+=' (ref run)'; fi
+  elif [ "$base" != "$default_branch" ]; then
+    issue_write "open issue: $title"
+    issue_ref='(ref run)'
   else
     ghw "open issue: $title" POST "repos/$full/issues" \
       "$(jq -nc --arg t "$title" --arg b "$body" --arg l "$LABEL" '{title: $t, body: $b, labels: [$l]}')"
@@ -278,7 +312,7 @@ write_issue() {
 # registry failure is named in the reason and recorded in registry_failed.
 soak_reason() {
   local times published epoch
-  if ! times=$(cd "$clone" && npm view "$1" time --json 2>"$work/npm.err" </dev/null); then
+  if ! times=$(cd "$clone" && untrusted npm view "$1" time --json 2>"$work/npm.err" </dev/null); then
     note "npm view $1 failed: $(cat "$work/npm.err")"
     reason='clear date unknown (registry error)'
     registry_failed+=" $1"
@@ -397,17 +431,17 @@ remediate() {
 
   # 1. Toolchain: the versions the repository declares.
   local nv got want lockname
-  nv=$(node --version 2>&1) || fail "node --version failed: $nv"
+  nv=$(untrusted node --version 2>&1) || fail "node --version failed: $nv"
   got=${nv#v}
   [ "${got%%.*}" = "$node_major" ] || fail "toolchain: node $nv, repo declares $node_major"
   case $pm in
     npm)
-      got=$(npm --version 2>&1) || fail "npm --version failed: $got"
+      got=$(untrusted npm --version 2>&1) || fail "npm --version failed: $got"
       kind=npm lockname=package-lock.json ;;
     pnpm@*)
       want=${pm#pnpm@}
       want=${want%%+*}
-      got=$(pnpm --version 2>&1) || fail "pnpm --version failed: $got"
+      got=$(untrusted pnpm --version 2>&1) || fail "pnpm --version failed: $got"
       [ "$got" = "$want" ] || fail "toolchain: pnpm $got, repo declares $want"
       kind=pnpm lockname=pnpm-lock.yaml ;;
     *) fail "unsupported package manager $pm" ;;
@@ -416,11 +450,16 @@ remediate() {
     [ "${p##*/}" = "$lockname" ] || fail "unsupported lockfile $p for $pm"
   done
 
-  # 2. Clone shallowly with the App token. The URL is never printed.
+  # 2. Clone shallowly. The token travels only as a header on clone, ls-remote
+  #    and push; the origin URL and .git/config never hold it.
   [ -n "${GH_TOKEN:-}" ] || fail "GH_TOKEN is not set"
-  git clone --quiet --depth 1 --branch "$base" \
-    "https://x-access-token:${GH_TOKEN}@github.com/$full.git" "$clone" 2>"$work/git.err" </dev/null ||
-    fail "clone of $base failed: $(cat "$work/git.err")"
+  auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\n') || fail "could not encode the token"
+  [ -n "$auth" ] || fail "could not encode the token"
+  authgit clone --quiet --depth 1 --branch "$base" "https://github.com/$full.git" "$clone" \
+    2>"$work/git.err" </dev/null || fail "clone of $base failed: $(cat "$work/git.err")"
+  local gitcfg
+  gitcfg=$(cat "$clone/.git/config") || fail "could not read the clone's git config"
+  case $gitcfg in *"$GH_TOKEN"* | *"$auth"*) fail "the clone's git config holds the token" ;; esac
 
   # 3. Scan.
   scan "$work/before.json"
@@ -428,23 +467,29 @@ remediate() {
   r_pkgs=$(jq '[.results[].packages[]?] | length' "$work/before.json")
   r_findings=$(jq .count "$work/findings.json")
 
-  local items numbers
+  local items numbers n
   items=$(get "repos/$full/issues?labels=$LABEL&state=open&per_page=100" --paginate --jq '.[]') ||
     fail "could not list open $LABEL items: $(api_err)"
   items=$(printf '%s' "$items" | jq -s -c .) || fail "open $LABEL items are not valid JSON"
-  open_issues=$(jq -c '[.[] | select(.pull_request == null) | .number]' <<<"$items")
+  # An issue is the sweeper's only when a bot opened it and it carries the
+  # marker write_issue adds; anything else with the label is a person's.
+  open_issues=$(jq -c --arg m "$ISSUE_MARKER" \
+    '[.[] | select(.pull_request == null and .user.type == "Bot" and ((.body // "") | contains($m))) | .number]' <<<"$items")
+  for n in $(jq -r --argjson own "$open_issues" '.[] | select(.pull_request == null) | .number | select(. as $x | $own | index($x) | not)' <<<"$items"); do
+    note "#$n carries the $LABEL label but is not a sweeper issue; leaving it alone"
+  done
   numbers=$(jq -r '.[] | select(.pull_request != null) | .number' <<<"$items")
   # shellcheck disable=SC2086 # PR numbers, one word each
   pr_heads $numbers
   open_prs=$heads
 
   # 4. Clean: nothing to fix, so nothing of ours stays open.
-  local n
   if [ "$r_findings" = 0 ]; then
     close_prs "$open_prs" "$base is already clean: the fleet OSV sweeper found no findings in its lockfiles."
     for n in $(jq -r '.[]' <<<"$open_issues"); do
-      comment "$n" "$base is already clean: the fleet OSV sweeper found no findings in its lockfiles."
-      ghw "close issue #$n" PATCH "repos/$full/issues/$n" '{"state":"closed","state_reason":"completed"}'
+      issue_write "comment on #$n" POST "repos/$full/issues/$n/comments" \
+        "$(jq -nc --arg b "$base is already clean: the fleet OSV sweeper found no findings in its lockfiles." '{body: $b}')"
+      issue_write "close issue #$n" PATCH "repos/$full/issues/$n" '{"state":"closed","state_reason":"completed"}'
     done
     finish clean
   fi
@@ -467,10 +512,10 @@ remediate() {
     mapfile -t pkgs <<<"$pkgs_s"
     dir=$(dirname "$p")
     if [ "$kind" = npm ]; then
-      (cd "$clone/$dir" && npm update "${pkgs[@]}" --package-lock-only --ignore-scripts --before="$before_iso") \
+      (cd "$clone/$dir" && untrusted npm update "${pkgs[@]}" --package-lock-only --ignore-scripts --before="$before_iso") \
         >"$work/update.out" 2>"$work/update.err" </dev/null || fail "npm update in $dir failed: $(tail -c 300 "$work/update.err")"
     else
-      (cd "$clone/$dir" && pnpm update -r "${pkgs[@]}" --lockfile-only) \
+      (cd "$clone/$dir" && untrusted pnpm update -r "${pkgs[@]}" --lockfile-only --ignore-scripts --ignore-pnpmfile) \
         >"$work/update.out" 2>"$work/update.err" </dev/null || fail "pnpm update in $dir failed: $(tail -c 300 "$work/update.err")"
     fi
   done
@@ -557,14 +602,14 @@ remediate() {
   # New content: commit, push, open, arm, supersede.
   local branch existing title pr body
   branch="fleet/osv-remediation-$(jq -nr --argjson t "$now" '$t | strftime("%Y%m%d")')"
-  existing=$(git -C "$clone" ls-remote --heads origin "refs/heads/$branch" 2>"$work/git.err") ||
+  existing=$(authgit -C "$clone" ls-remote --heads origin "refs/heads/$branch" 2>"$work/git.err") ||
     fail "could not list remote branches: $(cat "$work/git.err")"
   [ -z "$existing" ] || fail "branch $branch already exists on the remote"
   title="fix(deps): remediate $r_findings OSV finding(s)"
   git -C "$clone" checkout -q -b "$branch" 2>"$work/git.err" || fail "could not branch: $(cat "$work/git.err")"
   git -C "$clone" add -- "${changed[@]}" 2>"$work/git.err" || fail "could not stage: $(cat "$work/git.err")"
   git -C "$clone" commit -q -m "$title" 2>"$work/git.err" || fail "could not commit: $(cat "$work/git.err")"
-  write "push $branch" git -C "$clone" push --quiet origin "HEAD:refs/heads/$branch"
+  write "push $branch" authgit -C "$clone" push --quiet origin "HEAD:refs/heads/$branch"
   ensure_label
   pr_body
   ghw "open PR $title" POST "repos/$full/pulls" \

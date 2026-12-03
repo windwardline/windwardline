@@ -378,6 +378,8 @@ STUB
   cat >"$TMP/rbin/osv-scanner" <<'STUB'
 #!/bin/bash
 printf 'osv-scanner %s\n' "$*" >>"$TOOL_LOG"
+if [ -n "${GH_TOKEN+x}${GITHUB_TOKEN+x}${GH_ENTERPRISE_TOKEN+x}" ]; then echo 'TOKEN-SEEN osv-scanner' >>"$TOOL_LOG"; fi
+if [ -n "${CLONE_CONFIG:-}" ] && [ -f .git/config ]; then cp .git/config "$CLONE_CONFIG"; fi
 lock=
 for a in "$@"; do case $a in --lockfile=*) lock=${a#--lockfile=} ;; esac; done
 [ -f "$lock" ] || { echo "failed to resolve path: $lock" >&2; exit 127; }
@@ -393,6 +395,7 @@ STUB
   cat >"$TMP/rbin/npm" <<'STUB'
 #!/bin/bash
 printf 'npm %s\n' "$*" >>"$TOOL_LOG"
+if [ -n "${GH_TOKEN+x}${GITHUB_TOKEN+x}${GH_ENTERPRISE_TOKEN+x}" ]; then echo "TOKEN-SEEN npm $1" >>"$TOOL_LOG"; fi
 case $1 in
   --version) echo 11.6.2 ;;
   update)
@@ -407,14 +410,18 @@ STUB
   cat >"$TMP/rbin/pnpm" <<'STUB'
 #!/bin/bash
 printf 'pnpm %s\n' "$*" >>"$TOOL_LOG"
+if [ -n "${GH_TOKEN+x}${GITHUB_TOKEN+x}${GH_ENTERPRISE_TOKEN+x}" ]; then echo "TOKEN-SEEN pnpm $1" >>"$TOOL_LOG"; fi
 case $1 in
   --version) echo "$PNPM_VERSION" ;;
   update) ;;
   *) echo "stub pnpm: unexpected $*" >&2; exit 2 ;;
 esac
 STUB
-  # shellcheck disable=SC2016 # expands when the stub runs
-  printf '#!/bin/bash\necho "$NODE_VERSION"\n' >"$TMP/rbin/node"
+  cat >"$TMP/rbin/node" <<'STUB'
+#!/bin/bash
+if [ -n "${GH_TOKEN+x}${GITHUB_TOKEN+x}${GH_ENTERPRISE_TOKEN+x}" ]; then echo 'TOKEN-SEEN node' >>"$TOOL_LOG"; fi
+echo "$NODE_VERSION"
+STUB
   chmod +x "$TMP/rbin"/*
 
   echo '[]' >"$TMP/resp/empty"
@@ -436,7 +443,7 @@ STUB
     'DELETE	repos/windwardline/*/git/refs/heads/*	200	none' \
     >"$TMP/routes.default"
 
-  # A clone of https://x-access-token:TOKEN@github.com/windwardline/R.git lands
+  # A clone of https://github.com/windwardline/R.git lands
   # on the bare repo $TMP/remotes/R.git; commits carry a test identity.
   cat >"$TMP/gitconfig" <<EOF
 [user]
@@ -447,7 +454,7 @@ STUB
 [protocol "file"]
 	allow = always
 [url "file://$TMP/remotes/"]
-	insteadOf = https://x-access-token:$TOKEN@github.com/windwardline/
+	insteadOf = https://github.com/windwardline/
 EOF
 }
 make_remediate_stubs
@@ -508,8 +515,9 @@ remediate() {
   : >"$TMP/gh.log"
   : >"$TMP/gh.bodies"
   : >"$TMP/tool.log"
+  rm -f "$TMP/clone-config"
   rc=0
-  out=$(cd "$TMP" && env GH_TOKEN="$TOKEN" GH_LOG="$TMP/gh.log" GH_BODIES="$TMP/gh.bodies" GH_RESP="$TMP/resp" \
+  out=$(cd "$TMP" && env GH_TOKEN="$TOKEN" GITHUB_TOKEN="$TOKEN" GH_ENTERPRISE_TOKEN="$TOKEN" CLONE_CONFIG="$TMP/clone-config" GH_LOG="$TMP/gh.log" GH_BODIES="$TMP/gh.bodies" GH_RESP="$TMP/resp" \
     GH_ROUTES_CASE="$TMP/routes.case" GH_ROUTES_DEFAULT="$TMP/routes.default" TOOL_LOG="$TMP/tool.log" \
     OSV_BEFORE="$OSV_BEFORE" OSV_AFTER="$OSV_AFTER" OSV_MARKER="$OSV_MARKER" OSV_RC="$OSV_RC" OSV_GARBAGE="$OSV_GARBAGE" \
     NPM_AFTER="$NPM_AFTER" NPM_TOUCH="$NPM_TOUCH" NPM_VIEW_FAIL="$NPM_VIEW_FAIL" NPM_TIME="$NPM_TIME" \
@@ -538,8 +546,8 @@ remote_branches() { tgit -C "$TMP/remotes/$1.git" for-each-ref --format='%(refna
 clean_closes_stale_pr_and_issue() {
   reset_case
   OSV_BEFORE=$RFIX/osv-after.json
-  respond open '[{"number":12,"pull_request":{"merged_at":null}},{"number":13}]'
-  respond pull12 '{"number":12,"head":{"ref":"fleet/osv-remediation-20261201","sha":"aaa111"},"base":{"ref":"main"}}'
+  respond open '[{"number":12,"pull_request":{"merged_at":null}},{"number":13,"user":{"type":"Bot"},"body":"findings <!-- osv-remediation -->"}]'
+  respond pull12 '{"number":12,"user":{"type":"Bot"},"head":{"ref":"fleet/osv-remediation-20261201","sha":"aaa111","repo":{"full_name":"windwardline/craft"}},"base":{"ref":"main"}}'
   route GET 'repos/windwardline/craft/issues?labels=osv-remediation&state=open*' 200 open
   route GET 'repos/windwardline/craft/pulls/12' 200 pull12
   remediate "$CRAFT"
@@ -604,7 +612,7 @@ soak_files_issue_with_clear_date() {
   published_days_ago 7.1.0 2
   remediate "$PATHFINDER"
   check 'soak pnpm: exit 0' "$rc" 0
-  has 'soak pnpm: pnpm update -r --lockfile-only' "$TMP/tool.log" '^pnpm update -r cross-spawn --lockfile-only$'
+  has 'soak pnpm: pnpm update -r --lockfile-only, no scripts, no pnpmfile' "$TMP/tool.log" '^pnpm update -r cross-spawn --lockfile-only --ignore-scripts --ignore-pnpmfile$'
   has 'soak pnpm: clear date from the registry' "$TMP/gh.bodies" 'in 7-day soak until 2026-12-08'
   lacks 'soak pnpm: no PR' "$TMP/gh.log" 'pulls$'
 }
@@ -695,7 +703,7 @@ toolchain_mismatch_errors() {
 # open_pr_with_blob SHA: a labelled open PR #12 whose package-lock.json is SHA.
 open_pr_with_blob() {
   respond open '[{"number":12,"pull_request":{"merged_at":null}}]'
-  respond pull12 '{"number":12,"head":{"ref":"fleet/osv-remediation-20261202","sha":"bbb222"},"base":{"ref":"main"}}'
+  respond pull12 '{"number":12,"user":{"type":"Bot"},"head":{"ref":"fleet/osv-remediation-20261202","sha":"bbb222","repo":{"full_name":"windwardline/craft"}},"base":{"ref":"main"}}'
   respond blob12 "{\"sha\":\"$1\"}"
   route GET 'repos/windwardline/craft/issues?labels=osv-remediation&state=open*' 200 open
   route GET 'repos/windwardline/craft/pulls/12' 200 pull12
@@ -729,7 +737,7 @@ closed_pr_same_content_not_recreated() {
   local at
   at=$(jq -nr --argjson t $((NOW - DAY)) '$t | todate')
   respond closed "[{\"number\":11,\"closed_at\":\"$at\",\"pull_request\":{\"merged_at\":null}},{\"number\":10,\"closed_at\":\"$at\",\"pull_request\":{\"merged_at\":\"$at\"}}]"
-  respond pull11 '{"number":11,"head":{"ref":"fleet/osv-remediation-20261202","sha":"ccc333"},"base":{"ref":"main"}}'
+  respond pull11 '{"number":11,"user":{"type":"Bot"},"head":{"ref":"fleet/osv-remediation-20261202","sha":"ccc333","repo":{"full_name":"windwardline/craft"}},"base":{"ref":"main"}}'
   respond blob11 "{\"sha\":\"$(git hash-object "$RFIX/lock-after.json")\"}"
   route GET 'repos/windwardline/craft/issues?labels=osv-remediation&state=closed*' 200 closed
   route GET 'repos/windwardline/craft/pulls/11' 200 pull11
@@ -769,7 +777,7 @@ alert_403_says_not_checked() {
 
 dry_run_writes_nothing() {
   reset_case
-  respond open '[{"number":13}]'
+  respond open '[{"number":13,"user":{"type":"Bot"},"body":"findings <!-- osv-remediation -->"}]'
   route GET 'repos/windwardline/craft/issues?labels=osv-remediation&state=open*' 200 open
   route GET 'repos/windwardline/craft/labels/osv-remediation' 404 none
   remediate "$CRAFT" --dry-run
@@ -804,6 +812,99 @@ token_never_printed() {
   esac
 }
 
+repo_tooling_never_sees_token() {
+  reset_case
+  remediate "$CRAFT"
+  check 'tooling token: fixable run exit 0' "$rc" 0
+  lacks 'tooling token: node, npm and osv-scanner never see a token' "$TMP/tool.log" 'TOKEN-SEEN'
+  if [ -f "$TMP/clone-config" ]; then
+    ok 'tooling token: the clone config was captured'
+    lacks 'tooling token: no token in the clone config' "$TMP/clone-config" "$TOKEN"
+    lacks 'tooling token: no credential in any URL' "$TMP/clone-config" 'x-access-token|extraHeader'
+    has 'tooling token: origin is the token-less URL' "$TMP/clone-config" 'url = https://github.com/windwardline/craft.git$'
+  else
+    not_ok 'tooling token: the clone config was captured'
+  fi
+  reset_case
+  NPM_AFTER=
+  published_days_ago 7.1.0 2
+  remediate "$CRAFT"
+  has 'tooling token: npm view ran' "$TMP/tool.log" '^npm view cross-spawn time --json$'
+  lacks 'tooling token: npm view never sees a token' "$TMP/tool.log" 'TOKEN-SEEN'
+  reset_case pnpm
+  OSV_MARKER='7.0.6'
+  published_days_ago 7.1.0 2
+  remediate "$PATHFINDER"
+  has 'tooling token: pnpm update ran' "$TMP/tool.log" '^pnpm update '
+  lacks 'tooling token: pnpm never sees a token' "$TMP/tool.log" 'TOKEN-SEEN'
+}
+
+# foreign_items: labelled items the sweeper does not own: #14 a person's PR from
+# a sweeper-shaped branch, #16 a bot PR from another branch, #15 a person's issue
+# with the marker, #17 a bot issue without it.
+foreign_items() {
+  respond open '[{"number":14,"pull_request":{"merged_at":null}},{"number":16,"pull_request":{"merged_at":null}},{"number":15,"user":{"type":"User"},"body":"<!-- osv-remediation -->"},{"number":17,"user":{"type":"Bot"},"body":"other"}]'
+  respond pull14 '{"number":14,"user":{"type":"User"},"head":{"ref":"fleet/osv-remediation-20261201","sha":"ddd444","repo":{"full_name":"windwardline/craft"}},"base":{"ref":"main"}}'
+  respond pull16 '{"number":16,"user":{"type":"Bot"},"head":{"ref":"feature/x","sha":"eee555","repo":{"full_name":"windwardline/craft"}},"base":{"ref":"main"}}'
+  route GET 'repos/windwardline/craft/issues?labels=osv-remediation&state=open*' 200 open
+  route GET 'repos/windwardline/craft/pulls/14' 200 pull14
+  route GET 'repos/windwardline/craft/pulls/16' 200 pull16
+}
+
+foreign_labelled_pr_and_issue_untouched() {
+  reset_case
+  OSV_BEFORE=$RFIX/osv-after.json
+  foreign_items
+  remediate "$CRAFT"
+  check 'foreign items, clean: exit 0' "$rc" 0
+  action 'foreign items, clean: clean' 'clean'
+  lacks 'foreign items, clean: nothing closed, commented or deleted' "$TMP/gh.log" "$WRITES"
+  reset_case
+  OSV_BEFORE=$RFIX/osv-unfixable.json
+  OSV_MARKER='"name"'
+  foreign_items
+  remediate "$CRAFT"
+  action 'foreign items, unfixable: a new sweeper issue' 'issue #77'
+  has 'foreign items, unfixable: the new issue carries the marker' "$TMP/gh.bodies" '<!-- osv-remediation -->'
+  lacks 'foreign items, unfixable: no foreign issue edited' "$TMP/gh.log" 'issues/1[4-7]'
+  reset_case
+  respond fork '{"number":12,"user":{"type":"Bot"},"head":{"ref":"fleet/osv-remediation-20261202","sha":"bbb222","repo":{"full_name":"someone/craft"}},"base":{"ref":"main"}}'
+  route GET 'repos/windwardline/craft/pulls/12' 200 fork # first match wins
+  open_pr_with_blob 0000000000000000000000000000000000000000
+  remediate "$CRAFT"
+  action 'fork PR: a new PR, the fork is not superseded' 'pr #90'
+  lacks 'fork PR: never closed or its branch deleted' "$TMP/gh.log" '^api (POST|PATCH|DELETE) .*(pulls/12$|issues/12/|refs/heads/fleet/osv-remediation-20261202)'
+}
+
+ref_run_leaves_issue_alone() {
+  reset_case
+  OSV_BEFORE=$RFIX/osv-unfixable.json
+  OSV_MARKER='"name"'
+  respond open '[{"number":13,"user":{"type":"Bot"},"body":"findings <!-- osv-remediation -->"}]'
+  route GET 'repos/windwardline/craft/issues?labels=osv-remediation&state=open*' 200 open
+  remediate "$CRAFT" --ref throwaway
+  check 'ref run, unfixable: exit 0' "$rc" 0
+  action 'ref run, unfixable: names the issue it left alone' 'issue #13 (ref run)'
+  lacks 'ref run, unfixable: no issue write' "$TMP/gh.log" "$WRITES"
+  case $err in *'would: update issue #13 (ref run)'*) ok 'ref run, unfixable: says it would update' ;;
+    *) not_ok "ref run, unfixable: $err" ;; esac
+  reset_case
+  OSV_BEFORE=$RFIX/osv-unfixable.json
+  OSV_MARKER='"name"'
+  remediate "$CRAFT" --ref throwaway
+  action 'ref run, no issue yet: none opened' 'issue (ref run)'
+  lacks 'ref run, no issue yet: no write' "$TMP/gh.log" "$WRITES"
+  reset_case
+  OSV_BEFORE=$RFIX/osv-after.json
+  respond open '[{"number":13,"user":{"type":"Bot"},"body":"findings <!-- osv-remediation -->"}]'
+  route GET 'repos/windwardline/craft/issues?labels=osv-remediation&state=open*' 200 open
+  remediate "$CRAFT" --ref throwaway
+  action 'ref run, clean: clean' 'clean'
+  lacks 'ref run, clean: issue not closed' "$TMP/gh.log" "$WRITES"
+  case $err in *'would: close issue #13 (ref run)'*) ok 'ref run, clean: says it would close' ;;
+    *) not_ok "ref run, clean: $err" ;; esac
+}
+
 # run_mutant CASE SCRIPT: run CASE against SCRIPT with its output hidden and
 # its results kept out of the totals; sets mutant_failures.
 run_mutant() {
@@ -835,6 +936,26 @@ mutation_lockfile_only_check() {
     ok 'mutation (a): without the lockfile-only check the manifest case opens a PR, and is caught'
   else
     not_ok "mutation (a) survived: $mutant_failures failures; gh log: $(cat "$TMP/gh.log")"
+  fi
+}
+
+# Mutation (c): osv-scanner run without `untrusted` (one env -u dropped) is
+# caught by repo_tooling_never_sees_token.
+mutation_tooling_token() {
+  local m=$TMP/mut-c before after
+  copy_scripts "$m"
+  before=$(grep -c 'untrusted osv-scanner' "$m/osv-remediate.sh")
+  sed -i.bak 's/untrusted osv-scanner/osv-scanner/' "$m/osv-remediate.sh"
+  after=$(grep -c 'untrusted osv-scanner' "$m/osv-remediate.sh")
+  if [ "$before" -ne 1 ] || [ "$after" -ne 0 ]; then
+    not_ok "mutation (c) did not land: $before before, $after after"
+    return
+  fi
+  run_mutant repo_tooling_never_sees_token "$m/osv-remediate.sh"
+  if [ "$mutant_failures" -gt 0 ] && grep -q 'TOKEN-SEEN osv-scanner' "$TMP/tool.log"; then
+    ok 'mutation (c): osv-scanner given the token is caught by repo_tooling_never_sees_token'
+  else
+    not_ok "mutation (c) survived: $mutant_failures failures"
   fi
 }
 
@@ -898,8 +1019,12 @@ alert_403_says_not_checked
 dry_run_writes_nothing
 ref_run_never_arms_automerge
 token_never_printed
+repo_tooling_never_sees_token
+foreign_labelled_pr_and_issue_untouched
+ref_run_leaves_issue_alone
 mutation_lockfile_only_check
 mutation_empty_population
+mutation_tooling_token
 "
 
 for c in $CASES; do "$c"; done
