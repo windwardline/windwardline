@@ -1,0 +1,197 @@
+# Fleet OSV remediation sweeper.
+#
+# Once a day, derive every fleet repo that carries a lockfile and run
+# scripts/osv-remediate.sh against each: clean, one issue, or one
+# lockfile-only pull request. One matrix leg per repo, so a failure in one
+# never hides the others, and a failed leg fails the run.
+#
+# Runs on the auto-merge App's installation token, the same credential the
+# fleet-credential-canary proves daily. The token reaches only the steps that
+# call the script; the script scrubs it from repo tooling itself.
+name: Fleet OSV remediation
+
+on:
+  schedule:
+    - cron: '7 14 * * *'
+  workflow_dispatch:
+    inputs:
+      repo:
+        description: Restrict the sweep to one repo name
+        type: string
+        default: ''
+      dry_run:
+        description: Report what would be done without writing
+        type: boolean
+        default: false
+      ref:
+        description: Remediate this ref instead of the default branch
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fleet-osv-remediation
+  cancel-in-progress: false
+
+env:
+  OSV_SCANNER_VERSION: v2.7.1
+
+jobs:
+  discover:
+    name: Derive population
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      targets: ${{ steps.discover.outputs.targets }}
+    steps:
+      - name: Check out the sweeper
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Mint an installation token
+        id: apptoken
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ secrets.FLEET_AUTOMERGE_APP_ID }}
+          private-key: ${{ secrets.FLEET_AUTOMERGE_PRIVATE_KEY }}
+          owner: windwardline
+
+      - name: Discover targets
+        id: discover
+        env:
+          GH_TOKEN: ${{ steps.apptoken.outputs.token }}
+          ONLY_REPO: ${{ inputs.repo }}
+        run: |
+          set -euo pipefail
+          args=()
+          if [ -n "$ONLY_REPO" ]; then
+            args+=(--repo "$ONLY_REPO")
+          fi
+          targets=$(bash scripts/osv-remediate.sh discover "${args[@]}")
+          # An empty population exits 1 in the script; refuse anything that is
+          # not a non-empty JSON array of objects before it reaches the matrix.
+          if ! printf '%s' "$targets" | jq -e 'type == "array" and length > 0' >/dev/null; then
+            echo "::error::discover did not return a non-empty JSON array"
+            exit 1
+          fi
+          compact=$(printf '%s' "$targets" | jq -c .)
+          echo "targets=$compact" >> "$GITHUB_OUTPUT"
+          printf '%s' "$compact" | jq -r '.[] | "  " + .repo'
+
+  remediate:
+    name: Remediate ${{ matrix.target.repo }}
+    needs: discover
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        target: ${{ fromJSON(needs.discover.outputs.targets) }}
+    steps:
+      - name: Check out the sweeper
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Mint an installation token
+        id: apptoken
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ secrets.FLEET_AUTOMERGE_APP_ID }}
+          private-key: ${{ secrets.FLEET_AUTOMERGE_PRIVATE_KEY }}
+          owner: windwardline
+
+      - name: Set up Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ matrix.target.node_major }}
+
+      - name: Derive the pnpm version
+        id: pnpm
+        if: startsWith(matrix.target.package_manager, 'pnpm@')
+        env:
+          PACKAGE_MANAGER: ${{ matrix.target.package_manager }}
+        run: |
+          set -euo pipefail
+          version=${PACKAGE_MANAGER#pnpm@}
+          if [ -z "$version" ]; then
+            echo "::error::package_manager '$PACKAGE_MANAGER' carries no version"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Set up pnpm
+        if: startsWith(matrix.target.package_manager, 'pnpm@')
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: ${{ steps.pnpm.outputs.version }}
+
+      - name: Install osv-scanner
+        run: |
+          set -euo pipefail
+          base="https://github.com/google/osv-scanner/releases/download/${OSV_SCANNER_VERSION}"
+          asset=osv-scanner_linux_amd64
+          dir=$(mktemp -d)
+          curl -fsSL --retry 3 -o "$dir/$asset" "$base/$asset"
+          curl -fsSL --retry 3 -o "$dir/SHA256SUMS" "$base/osv-scanner_SHA256SUMS"
+          # Restrict the check to this one asset, and refuse a checksum file
+          # that does not name it: sha256sum -c would otherwise pass on nothing.
+          line=$(grep -E "[[:space:]]\*?${asset}\$" "$dir/SHA256SUMS" || true)
+          if [ -z "$line" ]; then
+            echo "::error::no checksum line for $asset in osv-scanner_SHA256SUMS at ${OSV_SCANNER_VERSION}"
+            exit 1
+          fi
+          (cd "$dir" && printf '%s\n' "$line" | sha256sum -c -)
+          install -m 0755 "$dir/$asset" /usr/local/bin/osv-scanner
+          osv-scanner --version
+
+      - name: Remediate
+        env:
+          GH_TOKEN: ${{ steps.apptoken.outputs.token }}
+          APP_SLUG: ${{ steps.apptoken.outputs.app-slug }}
+          TARGET: ${{ toJSON(matrix.target) }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          REF: ${{ inputs.ref }}
+        run: |
+          set -euo pipefail
+          bot="${APP_SLUG}[bot]"
+          id=$(gh api "users/${bot}" --jq .id)
+          case "$id" in
+            ''|*[!0-9]*)
+              echo "::error::could not resolve the numeric id of $bot"
+              exit 1 ;;
+          esac
+          export SWEEPER_BOT_LOGIN="$bot"
+          export GIT_AUTHOR_NAME="$bot" GIT_COMMITTER_NAME="$bot"
+          export GIT_AUTHOR_EMAIL="${id}+${bot}@users.noreply.github.com"
+          export GIT_COMMITTER_EMAIL="$GIT_AUTHOR_EMAIL"
+
+          args=(--target "$TARGET")
+          if [ "$DRY_RUN" = "true" ]; then
+            args+=(--dry-run)
+          fi
+          if [ -n "$REF" ]; then
+            args+=(--ref "$REF")
+          fi
+
+          # Capture the status instead of dying on it: the summary line is
+          # written whether the script passed or failed.
+          out=$(mktemp)
+          status=0
+          bash scripts/osv-remediate.sh remediate "${args[@]}" >"$out" || status=$?
+
+          {
+            echo '| repo | lockfiles | packages | findings | action |'
+            echo '| --- | --- | --- | --- | --- |'
+            if [ -s "$out" ]; then
+              awk -F'\t' '{ printf "| %s | %s | %s | %s | %s |\n", $1, $2, $3, $4, $5 }' "$out"
+            else
+              printf '| %s | | | | error: no summary line (exit %s) |\n' \
+                "$(jq -r .repo <<<"$TARGET")" "$status"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+          cat "$out"
+          exit "$status"
