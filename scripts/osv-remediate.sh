@@ -96,6 +96,9 @@ discover() {
       pm=$(printf '%s' "$pkg" | jq -r '.packageManager // empty') ||
         die "$name: package.json is not valid JSON"
       [ -n "$pm" ] || die "$name: pnpm-lock.yaml needs packageManager in package.json"
+      pm_re='^pnpm@[0-9]+\.[0-9]+\.[0-9]+(\+sha(256|512)\.[0-9a-f]+)?$'
+      [[ $pm =~ $pm_re ]] ||
+        die "$name: unsupported packageManager $pm"
     else
       pm=npm
     fi

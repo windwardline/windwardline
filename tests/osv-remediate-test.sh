@@ -266,6 +266,19 @@ pnpm_needs_package_manager() {
     "$(printf '%s' "$out" | jq -r '.[] | select(.repo=="pathfinder") | .package_manager')" 'pnpm@10.34.5+sha512.abc123'
 }
 
+discover_rejects_bad_package_manager() {
+  fresh_fix
+  local bad
+  for bad in 'pnpm@9.0.0$(touch x)' 'pnpm@9.0.0;id' 'yarn@4.0.0' 'pnpm@latest'; do
+    jq -n --arg v "$bad" '{packageManager: $v}' >"$TMP/fx/pkg-pathfinder.json"
+    discover
+    check_fail "bad packageManager $bad" "$rc" 1 "$err" "pathfinder: unsupported packageManager"
+  done
+  echo '{"packageManager":"pnpm@10.34.5+sha512.abc123"}' >"$TMP/fx/pkg-pathfinder.json"
+  discover
+  check '+sha512 packageManager still accepted' "$rc" 0
+}
+
 no_declared_node_major_errors() {
   fresh_fix
   rm "$TMP/fx/ci-craft.yml"
@@ -1327,6 +1340,7 @@ unsupported_lockfile_errors
 mixed_lockfile_types_error
 discover_single_repo
 pnpm_needs_package_manager
+discover_rejects_bad_package_manager
 no_declared_node_major_errors
 tree_fetch_failure_is_not_skipped
 installation_listing_failure_fails

@@ -103,6 +103,7 @@ jobs:
           app-id: ${{ secrets.FLEET_AUTOMERGE_APP_ID }}
           private-key: ${{ secrets.FLEET_AUTOMERGE_PRIVATE_KEY }}
           owner: windwardline
+          repositories: ${{ matrix.target.repo }}
 
       - name: Set up Node
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
@@ -116,9 +117,16 @@ jobs:
           PACKAGE_MANAGER: ${{ matrix.target.package_manager }}
         run: |
           set -euo pipefail
+          pm_re='^pnpm@[0-9]+\.[0-9]+\.[0-9]+(\+sha(256|512)\.[0-9a-f]+)?$'
+          if [[ ! $PACKAGE_MANAGER =~ $pm_re ]]; then
+            echo "::error::package_manager is not a supported pnpm pin"
+            exit 1
+          fi
           version=${PACKAGE_MANAGER#pnpm@}
-          if [ -z "$version" ]; then
-            echo "::error::package_manager '$PACKAGE_MANAGER' carries no version"
+          version=${version%%+*}
+          ver_re='^[0-9]+\.[0-9]+\.[0-9]+$'
+          if [[ ! $version =~ $ver_re ]]; then
+            echo "::error::derived pnpm version is empty or not x.y.z"
             exit 1
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
