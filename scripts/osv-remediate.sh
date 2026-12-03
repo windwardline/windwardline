@@ -263,14 +263,17 @@ closed_own_prs() {
   own_prs <<<"$all"
 }
 
-# arm N: arm auto-merge on the sweeper's PR #N, only when every file it
-# carries is a scanned lockfile, and only for the head commit that check read.
-# The head is read before the files, so a push in between makes the pinned
-# commit stale and GitHub refuses the arm.
+# arm N SHA: arm auto-merge on the sweeper's PR #N, pinned to SHA, the head
+# whose lockfile content this run verified, and only when every file the PR
+# carries is a scanned lockfile. The fresh head read only detects drift: if it
+# is not SHA, nothing is armed. A push after that read leaves SHA stale, so
+# GitHub refuses the arm.
 arm() {
-  local n=$1 sha files p q extra='' known
+  local n=$1 verified=$2 sha files p q extra='' known
+  [[ $verified =~ ^[0-9a-f]{40}$ ]] || fail "PR #$n has no verified head commit"
   sha=$(get "repos/$full/pulls/$n" --jq .head.sha) || fail "could not read PR #$n: $(api_err)"
   [[ $sha =~ ^[0-9a-f]{40}$ ]] || fail "PR #$n has no head commit"
+  [ "$sha" = "$verified" ] || fail "pr #$n head moved since verification"
   files=$(get "repos/$full/pulls/$n/files?per_page=100" --paginate --jq '.[].filename') ||
     fail "could not list the files of #$n: $(api_err)"
   [ -n "$files" ] || fail "pr #$n carries no files"
@@ -280,7 +283,7 @@ arm() {
     [ -n "$known" ] || extra+=" $p"
   done <<<"$files"
   [ -z "$extra" ] || fail "pr #$n carries${extra}"
-  attempt "arm auto-merge on #$n at $sha" gh pr merge "$n" -R "$full" --squash --auto --delete-branch --match-head-commit "$sha" ||
+  attempt "arm auto-merge on #$n at $verified" gh pr merge "$n" -R "$full" --squash --auto --delete-branch --match-head-commit "$verified" ||
     fail "arm failed for pr #$n: $(cat "$work/write.err")"
 }
 
@@ -659,7 +662,7 @@ remediate() {
       # any PR it was to supersede still open; finish that work now, or the
       # run would report green over a PR that can never merge.
       if [ "$base" = "$default_branch" ] && [ "$(jq -r ".[$i].armed" <<<"$open_prs")" != true ]; then
-        arm "$n"
+        arm "$n" "$(jq -r ".[$i].sha" <<<"$open_prs")"
       fi
       close_prs "$(jq -c --argjson n "$n" 'map(select(.number != $n))' <<<"$open_prs")" "superseded by #$n"
       disarm_dependabot "#$n"
@@ -677,7 +680,7 @@ remediate() {
   # New content. Everything that can fail without writing (body, label, branch
   # check) runs before the push; after it, a failed PR creation deletes the
   # pushed branch so nothing is left that no run can reach.
-  local branch existing title pr body
+  local branch existing title pr body pushed
   branch="fleet/osv-remediation-$(jq -nr --argjson t "$now" '$t | strftime("%Y%m%d")')"
   existing=$(authgit -C "$clone" ls-remote --heads origin "refs/heads/$branch" 2>"$work/git.err") ||
     fail "could not list remote branches: $(cat "$work/git.err")"
@@ -688,6 +691,7 @@ remediate() {
   git -C "$clone" checkout -q -b "$branch" 2>"$work/git.err" || fail "could not branch: $(cat "$work/git.err")"
   git -C "$clone" add -- "${changed[@]}" 2>"$work/git.err" || fail "could not stage: $(cat "$work/git.err")"
   git -C "$clone" commit -q -m "$title" 2>"$work/git.err" || fail "could not commit: $(cat "$work/git.err")"
+  pushed=$(git -C "$clone" rev-parse HEAD 2>"$work/git.err") || fail "could not read the commit: $(cat "$work/git.err")"
   write "push $branch" authgit -C "$clone" push --quiet origin "HEAD:refs/heads/$branch"
   jq -nc --arg t "$title" --arg h "$branch" --arg b "$base" --arg body "$body" \
     '{title: $t, head: $h, base: $b, body: $body}' >"$work/pr.json" || fail "could not build the PR request"
@@ -705,7 +709,7 @@ remediate() {
   elif [ "$dry" = 1 ]; then
     attempt "arm auto-merge on $pr" :
   else
-    arm "${pr#\#}"
+    arm "${pr#\#}" "$pushed"
   fi
   close_prs "$open_prs" "superseded by $pr"
   disarm_dependabot "$pr"

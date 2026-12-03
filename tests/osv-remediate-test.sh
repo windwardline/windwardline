@@ -315,7 +315,8 @@ CRAFT='{"repo":"craft","default_branch":"main","lockfiles":["package-lock.json"]
 PATHFINDER='{"repo":"pathfinder","default_branch":"main","lockfiles":["pnpm-lock.yaml"],"node_major":"24","package_manager":"pnpm@10.34.5"}'
 WRITES='^api (POST|PATCH|PUT|DELETE) |^pr merge'
 BOT='osv-sweeper[bot]'
-# HEAD_SHA: what GET pulls/N answers as the head commit unless a case routes it.
+# HEAD_SHA: what GET pulls/N answers as the head commit unless a case routes it;
+# GET pulls/90, the PR a run creates, answers the head this run pushed.
 HEAD_SHA=1111111111111111111111111111111111111111
 
 # Stubs for remediate live in their own directory so discover's gh is untouched.
@@ -324,7 +325,8 @@ HEAD_SHA=1111111111111111111111111111111111111111
 #                unrouted GET answers 404; an unrouted write fails loudly. Logs
 #                "api METHOD ENDPOINT" or "pr merge ARGS" to $GH_LOG and every
 #                --input body to $GH_BODIES. STATUS "leak" fails with the token
-#                in its message.
+#                in its message; STATUS "pushed" answers the head of the
+#                sweeper branch on the bare remote under $GH_REMOTES.
 #   osv-scanner  emits $OSV_BEFORE when the lockfile holds $OSV_MARKER, else
 #                $OSV_AFTER, with source.path made absolute as the real one
 #                does; exit 1 when it reports a vulnerability. $OSV_RC forces
@@ -372,6 +374,14 @@ while IFS=$'\t' read -r m glob status file; do
     200)
       [ "$file" = none ] && exit 0
       if [ -n "$jqexpr" ]; then jq -r "$jqexpr" "$GH_RESP/$file"; else cat "$GH_RESP/$file"; fi
+      exit 0 ;;
+    pushed)
+      # The head of the sweeper branch this run pushed to the bare remote.
+      r=${endpoint#repos/windwardline/}
+      sha=$(GIT_LOG=/dev/null git --git-dir="$GH_REMOTES/${r%%/*}.git" for-each-ref \
+        --format='%(objectname)' 'refs/heads/fleet/osv-remediation-*' | tail -1)
+      body=$(jq -nc --arg s "$sha" '{head: {sha: $s}}')
+      if [ -n "$jqexpr" ]; then jq -r "$jqexpr" <<<"$body"; else printf '%s\n' "$body"; fi
       exit 0 ;;
     leak) echo "gh: upstream said $GH_TOKEN (HTTP 500)" >&2; exit 1 ;;
     *) echo "gh: stub refusal (HTTP $status)" >&2; exit 1 ;;
@@ -460,6 +470,7 @@ STUB
     'GET	repos/windwardline/*/pulls?state=closed*	200	empty' \
     'GET	repos/windwardline/craft/pulls/*/files*	200	files-npm' \
     'GET	repos/windwardline/pathfinder/pulls/*/files*	200	files-pnpm' \
+    'GET	repos/windwardline/*/pulls/90	pushed	-' \
     'GET	repos/windwardline/*/pulls/[0-9]*	200	prhead' \
     'GET	repos/windwardline/*/dependabot/alerts*	200	empty' \
     'POST	repos/windwardline/*/issues	200	issue77' \
@@ -550,7 +561,7 @@ remediate() {
   rm -f "$TMP/clone-config"
   rc=0
   out=$(cd "$TMP" && env GH_TOKEN="$TOKEN" GITHUB_TOKEN="$TOKEN" GH_ENTERPRISE_TOKEN="$TOKEN" CLONE_CONFIG="$TMP/clone-config" GH_LOG="$TMP/gh.log" GH_BODIES="$TMP/gh.bodies" GH_RESP="$TMP/resp" \
-    SWEEPER_BOT_LOGIN="$BOT_LOGIN" GIT_LOG="$TMP/git.log" GH_MERGE_FAIL="$GH_MERGE_FAIL" PNPM_AFTER="$PNPM_AFTER" \
+    SWEEPER_BOT_LOGIN="$BOT_LOGIN" GH_REMOTES="$TMP/remotes" GIT_LOG="$TMP/git.log" GH_MERGE_FAIL="$GH_MERGE_FAIL" PNPM_AFTER="$PNPM_AFTER" \
     GH_ROUTES_CASE="$TMP/routes.case" GH_ROUTES_DEFAULT="$TMP/routes.default" TOOL_LOG="$TMP/tool.log" \
     OSV_BEFORE="$OSV_BEFORE" OSV_AFTER="$OSV_AFTER" OSV_MARKER="$OSV_MARKER" OSV_RC="$OSV_RC" OSV_GARBAGE="$OSV_GARBAGE" \
     NPM_AFTER="$NPM_AFTER" NPM_TOUCH="$NPM_TOUCH" NPM_VIEW_FAIL="$NPM_VIEW_FAIL" NPM_TIME="$NPM_TIME" \
@@ -620,7 +631,8 @@ fixable_opens_one_pr_and_arms_automerge() {
   has 'fixable: PR title' "$TMP/gh.bodies" '"title":"fix\(deps\): remediate 1 OSV finding\(s\)"'
   has 'fixable: PR from the dated branch to main' "$TMP/gh.bodies" "\"head\":\"$BRANCH\",\"base\":\"main\""
   has 'fixable: PR labelled' "$TMP/gh.log" '^api POST repos/windwardline/craft/issues/90/labels$'
-  has 'fixable: auto-merge armed' "$TMP/gh.log" "^pr merge 90 -R windwardline/craft --squash --auto --delete-branch --match-head-commit $HEAD_SHA\$"
+  has 'fixable: auto-merge armed, pinned to the pushed head' "$TMP/gh.log" \
+    "^pr merge 90 -R windwardline/craft --squash --auto --delete-branch --match-head-commit $(tgit -C "$TMP/remotes/craft.git" rev-parse "$BRANCH")\$"
   has 'fixable: body row names advisory, versions, lockfile, alert' "$TMP/gh.bodies" \
     '\| GHSA-ghv9-86vm-4v8m \| cross-spawn \| 7\.0\.6 → 7\.1\.0 \| package-lock\.json \| no alert \|'
   has 'fixable: body gives the scanner result after' "$TMP/gh.bodies" 'Scanner after: none'
@@ -747,13 +759,13 @@ toolchain_mismatch_errors() {
 }
 
 # open_pr_with_blob SHA [armed|unarmed] [LOGIN] [REPO] [PULL_JSON...]: an open
-# PR #12 whose package-lock.json is SHA, by default the sweeper's and armed,
-# listed with any further pull objects. It carries no label: identity is
-# author and branch.
+# PR #12 at head $HEAD_SHA whose package-lock.json is SHA, by default the
+# sweeper's and armed, listed with any further pull objects. It carries no
+# label: identity is author and branch.
 open_pr_with_blob() {
   respond blob12 "{\"sha\":\"$1\"}"
-  route GET 'repos/windwardline/craft/contents/package-lock.json?ref=bbb222' 200 blob12
-  open_pulls "$(pr_json 12 fleet/osv-remediation-20261202 bbb222 "${3:-$BOT}" "${4:-windwardline/craft}" "${2:-armed}")" "${@:5}"
+  route GET "repos/windwardline/craft/contents/package-lock.json?ref=$HEAD_SHA" 200 blob12
+  open_pulls "$(pr_json 12 fleet/osv-remediation-20261202 "$HEAD_SHA" "${3:-$BOT}" "${4:-windwardline/craft}" "${2:-armed}")" "${@:5}"
 }
 
 identical_open_pr_untouched() {
@@ -1133,6 +1145,24 @@ rearm_refused_when_pr_has_extra_file() {
   lacks 'extra file on a new PR: never armed' "$TMP/gh.log" '^pr merge 90'
 }
 
+# The listing shows #12 at HEAD_SHA with the verified blob; a fresh read of
+# the PR shows another head. Nothing verified that head, so nothing is armed.
+rearm_refused_when_head_moved() {
+  reset_case
+  open_pr_with_blob "$(git hash-object "$RFIX/lock-after.json")" unarmed
+  respond moved '{"head":{"sha":"2222222222222222222222222222222222222222"}}'
+  route GET 'repos/windwardline/craft/pulls/12' 200 moved
+  remediate "$CRAFT"
+  check 'head moved: exit 1' "$rc" 1
+  action 'head moved: error' 'error: pr #12 head moved since verification'
+  lacks 'head moved: no merge call' "$TMP/gh.log" '^pr merge'
+  reset_case
+  route GET 'repos/windwardline/craft/pulls/90' 200 moved
+  remediate "$CRAFT"
+  action 'head moved on a new PR: error' 'error: pr #90 head moved since verification'
+  lacks 'head moved on a new PR: no merge call' "$TMP/gh.log" '^pr merge'
+}
+
 # run_mutant CASE SCRIPT: run CASE against SCRIPT with its output hidden and
 # its results kept out of the totals; sets mutant_failures.
 run_mutant() {
@@ -1255,6 +1285,29 @@ mutation_files_check() {
   else not_ok "mutation (g) survived: $mutant_failures failures"; fi
 }
 
+# Mutation (h): arm goes back to pinning the head it reads fresh, with no
+# drift check, and is caught by rearm_refused_when_head_moved.
+# shellcheck disable=SC2016 # the fragments are script text, not expansions
+mutation_fresh_head_pin() {
+  local m=$TMP/mut-h f n
+  copy_scripts "$m"
+  local check='[ "$sha" = "$verified" ] || fail "pr #$n head moved since verification"' pin='--match-head-commit "$verified"'
+  for f in "$check" "$pin"; do
+    n=$(grep -cF -- "$f" "$m/osv-remediate.sh")
+    [ "$n" -eq 1 ] || { not_ok "mutation (h) did not land: $n copies of $f"; return; }
+  done
+  C=$check P=$pin perl -pi -e 's/\Q$ENV{C}\E/:/; s/\Q$ENV{P}\E/--match-head-commit "\$sha"/' "$m/osv-remediate.sh"
+  if grep -qF -- 'head moved since verification' "$m/osv-remediate.sh" ||
+    ! grep -qF -- '--match-head-commit "$sha"' "$m/osv-remediate.sh"; then
+    not_ok 'mutation (h) did not land'
+    return
+  fi
+  run_mutant rearm_refused_when_head_moved "$m/osv-remediate.sh"
+  if [ "$mutant_failures" -gt 0 ] && grep -q '^pr merge 90 .*--match-head-commit 2222222222222222222222222222222222222222$' "$TMP/gh.log"; then
+    ok 'mutation (h): pinning the freshly read head is caught by rearm_refused_when_head_moved'
+  else not_ok "mutation (h) survived: $mutant_failures failures"; fi
+}
+
 CASES="
 classify_fixable
 classify_takes_highest_fix_per_package
@@ -1314,6 +1367,7 @@ bot_login_required
 label_add_failure_pr_still_found_next_run
 other_bot_pr_untouched
 rearm_refused_when_pr_has_extra_file
+rearm_refused_when_head_moved
 mutation_lockfile_only_check
 mutation_empty_population
 mutation_tooling_token
@@ -1321,6 +1375,7 @@ mutation_arm_failure
 mutation_zero_packages
 mutation_unscoped_header
 mutation_files_check
+mutation_fresh_head_pin
 "
 
 for c in $CASES; do "$c"; done
