@@ -57,7 +57,12 @@ src="$(git rev-parse --show-toplevel 2>/dev/null)" \
 # NON-VACUITY GUARD. A repository that ignores nothing would make every check
 # below pass having excluded nothing, producing a full-size copy that LOOKS
 # correct. A check that cannot fail is worse than no check.
-if ! git -C "$src" status --ignored=matching --porcelain 2>/dev/null | grep -q '^!! '; then
+# Captured first, never piped into grep -q: grep exits at its first match, git
+# then dies of SIGPIPE, and pipefail read that as "no ignored paths", refusing
+# exactly the repository with the most of them (2026-12-03, at 20,000 paths).
+ignored_status=$(git -C "$src" status --ignored=matching --porcelain) \
+  || die "git status failed at $src — refusing, because the ignored set is unknown"
+if ! grep -q '^!! ' <<<"$ignored_status"; then
   die "git reports no ignored paths at $src — refusing, because the exclusion would be vacuous"
 fi
 

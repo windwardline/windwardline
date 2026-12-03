@@ -71,7 +71,7 @@ jobs:
           APP_KEY: ${{ secrets.FLEET_AUTOMERGE_PRIVATE_KEY }}
         run: |
           set -euo pipefail
-          if ! printf '%s' "$APP_KEY" | head -1 | grep -q 'BEGIN .*PRIVATE KEY'; then
+          if [[ "${APP_KEY%%$'\n'*}" != *'BEGIN '*'PRIVATE KEY'* ]]; then
             echo "::error::FLEET_AUTOMERGE_PRIVATE_KEY is set but is not a PEM — its first line carries no PEM header. Re-set it straight from the file, with no intermediate storage: gh secret set FLEET_AUTOMERGE_PRIVATE_KEY --app dependabot -R ${GITHUB_REPOSITORY} < key.pem"
             exit 1
           fi
