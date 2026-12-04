@@ -1430,6 +1430,41 @@ pnpm_npmrc_plain_accepted() {
   action '.npmrc plain age: a PR' 'pr #90'
 }
 
+# ini splits lines on [\r\n]+, so a bare carriage return can end a comment and
+# start a key this parser would read as part of the comment. Refused outright,
+# wherever it sits.
+pnpm_npmrc_carriage_return_refused() {
+  local rc_text label
+  for rc_text in $'; note\rminimum-release-age-exclude=cross-spawn' $'registry=https://registry.npmjs.org/\r'; do
+    label=".npmrc with a carriage return (${rc_text//$'\r'/\\r})"
+    pnpm_exempt '' "$rc_text"
+    remediate "$PATHFINDER"
+    check "$label: exit 1" "$rc" 1
+    action "$label: refused" 'error: could not read pnpm minimumReleaseAge: .npmrc contains a carriage return; refusing to parse'
+    lacks "$label: no update ran" "$TMP/tool.log" '^pnpm update'
+    lacks "$label: nothing written" "$TMP/gh.log" "$WRITES"
+  done
+}
+
+# An ini section scopes the keys under it, which this parser does not model.
+# A section header line is refused, whatever keys follow it.
+pnpm_npmrc_section_refused() {
+  local rc_text label
+  for rc_text in $'[ci]\nminimum-release-age-exclude=cross-spawn' $'registry=https://registry.npmjs.org/\n  [x] ' '[]'; do
+    label=".npmrc section (${rc_text//$'\n'/ | })"
+    pnpm_exempt '' "$rc_text"
+    remediate "$PATHFINDER"
+    check "$label: exit 1" "$rc" 1
+    action "$label: refused" 'error: could not read pnpm minimumReleaseAge: .npmrc has an ini section header; refusing to parse'
+    lacks "$label: no update ran" "$TMP/tool.log" '^pnpm update'
+    lacks "$label: nothing written" "$TMP/gh.log" "$WRITES"
+  done
+  # A bracket that is not the whole line is not a section.
+  pnpm_exempt '' $'; [not a section]\nminimum-release-age-exclude[]=react'
+  remediate "$PATHFINDER"
+  action '.npmrc bracket in a comment and a key: a PR' 'pr #90'
+}
+
 # A lockfile in a subdirectory is governed by the nearest pnpm-workspace.yaml
 # at or above it, not the repository root's.
 pnpm_nested_lockfile_reads_its_own_workspace() {
@@ -1593,14 +1628,15 @@ mutation_empty_population() {
     not_ok 'mutation (b) survived'
   fi
 }
-# mutate NAME FROM TO CASE: replace the single line-fragment FROM with TO in a
-# copy of scripts/, prove it landed, and run CASE against the copy.
+# mutate NAME FROM TO CASE [FILE]: replace the single line-fragment FROM with TO
+# in FILE (default osv-remediate.sh) in a copy of scripts/, prove it landed,
+# and run CASE against the copy.
 mutate() {
-  local m=$TMP/mut-$1 before after
+  local m=$TMP/mut-$1 f=${5:-osv-remediate.sh} before after
   copy_scripts "$m"
-  before=$(grep -cF -- "$2" "$m/osv-remediate.sh")
-  FROM=$2 TO=$3 perl -0pi -e 's/\Q$ENV{FROM}\E/$ENV{TO}/' "$m/osv-remediate.sh"
-  after=$(grep -cF -- "$2" "$m/osv-remediate.sh")
+  before=$(grep -cF -- "$2" "$m/$f")
+  FROM=$2 TO=$3 perl -0pi -e 's/\Q$ENV{FROM}\E/$ENV{TO}/' "$m/$f"
+  after=$(grep -cF -- "$2" "$m/$f")
   if [ "$before" -ne 1 ] || [ "$after" -ne 0 ]; then
     not_ok "mutation ($1) did not land: $before before, $after after"
     mutant_failures=-1
@@ -1733,6 +1769,28 @@ mutation_npm_time_array_shape() {
   else not_ok "mutation (m) survived: $mutant_failures failures"; fi
 }
 
+# Mutation (n): without the carriage-return guard a key hidden behind a comment
+# slips past the parser and a PR opens, and is caught.
+mutation_npmrc_carriage_return() {
+  mutate n 'raise Unreadable, ".npmrc contains a carriage return; refusing to parse" if text.include?("\r")' 'nil' \
+    pnpm_npmrc_carriage_return_refused osv_pnpm_release_age.rb
+  [ "$mutant_failures" -lt 0 ] && return
+  if [ "$mutant_failures" -gt 0 ]; then
+    ok 'mutation (n): an .npmrc with a carriage return read anyway is caught by pnpm_npmrc_carriage_return_refused'
+  else not_ok 'mutation (n) survived'; fi
+}
+
+# Mutation (o): without the section guard a section header is read past, and
+# is caught.
+mutation_npmrc_section() {
+  mutate o 'raise Unreadable, ".npmrc has an ini section header; refusing to parse" if NPMRC_SECTION.match?(line)' 'nil' \
+    pnpm_npmrc_section_refused osv_pnpm_release_age.rb
+  [ "$mutant_failures" -lt 0 ] && return
+  if [ "$mutant_failures" -gt 0 ]; then
+    ok 'mutation (o): an .npmrc section header read past is caught by pnpm_npmrc_section_refused'
+  else not_ok 'mutation (o) survived'; fi
+}
+
 CASES="
 classify_fixable
 classify_takes_highest_fix_per_package
@@ -1804,6 +1862,8 @@ pnpm_release_age_accepted
 pnpm_release_age_quoted_refused
 pnpm_npmrc_unreadable_refused
 pnpm_npmrc_plain_accepted
+pnpm_npmrc_carriage_return_refused
+pnpm_npmrc_section_refused
 pnpm_nested_lockfile_reads_its_own_workspace
 pnpm_exempt_package_change_errors
 pnpm_exemption_on_unrelated_package_ok
@@ -1820,6 +1880,8 @@ mutation_remediate_regular_file
 mutation_pnpm_soak_check
 mutation_pnpm_exempt_check
 mutation_npm_time_array_shape
+mutation_npmrc_carriage_return
+mutation_npmrc_section
 "
 
 for c in $CASES; do "$c"; done
