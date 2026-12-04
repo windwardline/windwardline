@@ -578,9 +578,12 @@ reset_case() {
   BOT_LOGIN=$BOT
 }
 
-# published_days_ago VERSION DAYS: registry time for VERSION, DAYS before NOW.
+# published_days_ago VERSION DAYS [array]: registry time for VERSION, DAYS
+# before NOW. npm before 12 prints `npm view PKG time --json` as an object;
+# npm 12 wraps that object in a one-element array, and `array` emits that.
 published_days_ago() {
-  jq -n --arg v "$1" --argjson t $((NOW - $2 * DAY)) '{($v): ($t | todate | sub("Z$"; ".123Z"))}' >"$NPM_TIME"
+  jq -n --arg v "$1" --argjson t $((NOW - $2 * DAY)) --arg shape "${3:-object}" \
+    '{($v): ($t | todate | sub("Z$"; ".123Z"))} | if $shape == "array" then [.] else . end' >"$NPM_TIME"
 }
 
 # remediate TARGET [ARGS...]: run remediate; sets out, err, rc.
@@ -714,6 +717,34 @@ outside_range_files_issue() {
   check 'outside range: exit 0' "$rc" 0
   action 'outside range: issue' 'issue #77'
   has 'outside range: reason named' "$TMP/gh.bodies" 'fix outside the declared range'
+}
+
+# npm 12 prints the time map as a one-element array; the clear date is read
+# from it all the same.
+soak_clear_date_from_array_shaped_npm_view() {
+  reset_case
+  NPM_AFTER=
+  published_days_ago 7.1.0 2 array
+  remediate "$CRAFT"
+  check 'soak, array-shaped npm view: exit 0' "$rc" 0
+  action 'soak, array-shaped npm view: issue' 'issue #77'
+  has 'soak, array-shaped npm view: clear date is publish + 7 days' "$TMP/gh.bodies" 'in 7-day soak until 2026-12-08'
+  lacks 'soak, array-shaped npm view: no registry error' "$TMP/gh.bodies" 'registry error'
+}
+
+# Any other shape is a registry error, never a guessed date.
+npm_view_time_bad_shape_is_registry_error() {
+  local shape t
+  t=$(jq -n --argjson t $((NOW - 2 * DAY)) '$t | todate')
+  for shape in '[]' "[{\"7.1.0\":\"$t\"},{\"7.1.0\":\"$t\"}]" "[\"$t\"]" "\"$t\"" '{}' '[{}]' "{\"7.1.0\":1}"; do
+    reset_case
+    NPM_AFTER=
+    printf '%s\n' "$shape" >"$NPM_TIME"
+    remediate "$CRAFT"
+    check "npm view time $shape: exit 1" "$rc" 1
+    action "npm view time $shape: registry error" 'error: registry error for cross-spawn; issue #77'
+    has "npm view time $shape: issue says so" "$TMP/gh.bodies" 'clear date unknown \(registry error\)'
+  done
 }
 
 manifest_touch_errors() {
@@ -1692,6 +1723,16 @@ mutation_pnpm_exempt_check() {
   else not_ok "mutation (l) survived: $mutant_failures failures"; fi
 }
 
+# Mutation (m): reading npm view time as a bare object only turns the npm 12
+# array shape into a registry error, and is caught.
+mutation_npm_time_array_shape() {
+  mutate m '(if type == "array" and length == 1 then .[0] else . end) | ' '' soak_clear_date_from_array_shaped_npm_view
+  [ "$mutant_failures" -lt 0 ] && return
+  if [ "$mutant_failures" -gt 0 ] && grep -q 'registry error' "$TMP/gh.bodies"; then
+    ok 'mutation (m): an array-shaped npm view read as a registry error is caught by soak_clear_date_from_array_shaped_npm_view'
+  else not_ok "mutation (m) survived: $mutant_failures failures"; fi
+}
+
 CASES="
 classify_fixable
 classify_takes_highest_fix_per_package
@@ -1722,6 +1763,8 @@ fixable_opens_one_pr_and_arms_automerge
 unfixable_files_issue_no_pr
 soak_files_issue_with_clear_date
 outside_range_files_issue
+soak_clear_date_from_array_shaped_npm_view
+npm_view_time_bad_shape_is_registry_error
 manifest_touch_errors
 lockfile_churn_errors
 scan_uses_repo_config
@@ -1776,6 +1819,7 @@ mutation_discover_mode_check
 mutation_remediate_regular_file
 mutation_pnpm_soak_check
 mutation_pnpm_exempt_check
+mutation_npm_time_array_shape
 "
 
 for c in $CASES; do "$c"; done

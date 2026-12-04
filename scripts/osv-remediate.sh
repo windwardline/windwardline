@@ -397,7 +397,9 @@ soak_reason() {
     registry_failed+=" $1"
     return 0
   fi
-  if ! published=$(jq -er --arg v "$2" '.[$v] | strings' <<<"$times" 2>/dev/null) ||
+  # npm before 12 prints the time map as an object; npm 12 wraps it in a
+  # one-element array. Any other shape reads as no publish time.
+  if ! published=$(jq -er --arg v "$2" '(if type == "array" and length == 1 then .[0] else . end) | objects | .[$v] | strings' <<<"$times" 2>/dev/null) ||
     ! epoch=$(jq -n --arg t "$published" '$t | sub("\\.[0-9]+Z$"; "Z") | fromdate' 2>/dev/null); then
     note "registry has no readable publish time for $1@$2"
     reason='clear date unknown (registry error)'
