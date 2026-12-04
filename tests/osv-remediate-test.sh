@@ -1459,10 +1459,37 @@ pnpm_npmrc_section_refused() {
     lacks "$label: no update ran" "$TMP/tool.log" '^pnpm update'
     lacks "$label: nothing written" "$TMP/gh.log" "$WRITES"
   done
+  # A line that opens with a bracket is refused even without the close.
+  pnpm_exempt '' $'[ci\nminimum-release-age-exclude=cross-spawn'
+  remediate "$PATHFINDER"
+  action '.npmrc line opening with [: refused' \
+    'error: could not read pnpm minimumReleaseAge: .npmrc has an ini section header; refusing to parse'
   # A bracket that is not the whole line is not a section.
   pnpm_exempt '' $'; [not a section]\nminimum-release-age-exclude[]=react'
   remediate "$PATHFINDER"
   action '.npmrc bracket in a comment and a key: a PR' 'pr #90'
+}
+
+# ini trims JavaScript whitespace, which includes U+00A0, U+3000 and the BOM;
+# Ruby's \s and strip do not. Any non-ASCII byte is refused before a line is
+# read, so a section or comment cannot hide behind one. The bytes are written
+# as UTF-8 escapes so the case does not depend on the locale.
+pnpm_npmrc_non_ascii_refused() {
+  local rc_text label
+  for label in nbsp-section bom-start ideographic-space-key; do
+    case $label in
+      nbsp-section) rc_text=$'\xc2\xa0[ci]\nminimum-release-age-exclude=cross-spawn' ;;
+      bom-start) rc_text=$'\xef\xbb\xbf[ci]\nminimum-release-age-exclude=cross-spawn' ;;
+      ideographic-space-key) rc_text=$'\xe3\x80\x80minimum-release-age-exclude=cross-spawn' ;;
+    esac
+    pnpm_exempt '' "$rc_text"
+    remediate "$PATHFINDER"
+    check ".npmrc non-ASCII ($label): exit 1" "$rc" 1
+    action ".npmrc non-ASCII ($label): refused" \
+      'error: could not read pnpm minimumReleaseAge: .npmrc contains non-ASCII characters; refusing to parse'
+    lacks ".npmrc non-ASCII ($label): no update ran" "$TMP/tool.log" '^pnpm update'
+    lacks ".npmrc non-ASCII ($label): nothing written" "$TMP/gh.log" "$WRITES"
+  done
 }
 
 # A lockfile in a subdirectory is governed by the nearest pnpm-workspace.yaml
@@ -1783,12 +1810,23 @@ mutation_npmrc_carriage_return() {
 # Mutation (o): without the section guard a section header is read past, and
 # is caught.
 mutation_npmrc_section() {
-  mutate o 'raise Unreadable, ".npmrc has an ini section header; refusing to parse" if NPMRC_SECTION.match?(line)' 'nil' \
+  mutate o 'if NPMRC_SECTION.match?(line) || line.lstrip.start_with?("[")' 'if false' \
     pnpm_npmrc_section_refused osv_pnpm_release_age.rb
   [ "$mutant_failures" -lt 0 ] && return
   if [ "$mutant_failures" -gt 0 ]; then
     ok 'mutation (o): an .npmrc section header read past is caught by pnpm_npmrc_section_refused'
   else not_ok 'mutation (o) survived'; fi
+}
+
+# Mutation (p): without the non-ASCII guard a line ini trims differently is
+# read past, and is caught.
+mutation_npmrc_non_ascii() {
+  mutate p 'raise Unreadable, ".npmrc contains non-ASCII characters; refusing to parse" unless bytes.ascii_only?' 'nil' \
+    pnpm_npmrc_non_ascii_refused osv_pnpm_release_age.rb
+  [ "$mutant_failures" -lt 0 ] && return
+  if [ "$mutant_failures" -gt 0 ]; then
+    ok 'mutation (p): an .npmrc with non-ASCII bytes read anyway is caught by pnpm_npmrc_non_ascii_refused'
+  else not_ok 'mutation (p) survived'; fi
 }
 
 CASES="
@@ -1864,6 +1902,7 @@ pnpm_npmrc_unreadable_refused
 pnpm_npmrc_plain_accepted
 pnpm_npmrc_carriage_return_refused
 pnpm_npmrc_section_refused
+pnpm_npmrc_non_ascii_refused
 pnpm_nested_lockfile_reads_its_own_workspace
 pnpm_exempt_package_change_errors
 pnpm_exemption_on_unrelated_package_ok
@@ -1882,6 +1921,7 @@ mutation_pnpm_exempt_check
 mutation_npm_time_array_shape
 mutation_npmrc_carriage_return
 mutation_npmrc_section
+mutation_npmrc_non_ascii
 "
 
 for c in $CASES; do "$c"; done

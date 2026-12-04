@@ -129,19 +129,26 @@ module OsvPnpmReleaseAge
   NPMRC_AGE_VALUE = /\A[0-9]+\z/
   NPMRC_EXCLUDE_ITEM = %r{\A(@[a-z0-9][a-z0-9._-]*/)?[a-z0-9*][a-z0-9._*-]*(@[^\s,]+)?\z}
   # The ini format splits lines on [\r\n]+, so a bare carriage return could
-  # hide a key behind a comment, and a section scopes the keys under it. Both
-  # are refused rather than emulated.
+  # hide a key behind a comment, and a section scopes the keys under it. ini
+  # also trims JavaScript whitespace (U+00A0, U+3000, the BOM and more), which
+  # Ruby's \s and strip do not. All three are refused rather than emulated:
+  # the file must be ASCII before any line is read.
   NPMRC_SECTION = /\A\s*\[.*\]\s*\z/
 
   def from_npmrc(path)
     return {} unless present?(path)
 
-    text = File.read(path, mode: "r:UTF-8")
+    bytes = File.binread(path)
+    raise Unreadable, ".npmrc contains non-ASCII characters; refusing to parse" unless bytes.ascii_only?
+
+    text = bytes.force_encoding(Encoding::UTF_8)
     raise Unreadable, ".npmrc contains a carriage return; refusing to parse" if text.include?("\r")
 
     result = {}
     text.each_line.with_index(1) do |line, n|
-      raise Unreadable, ".npmrc has an ini section header; refusing to parse" if NPMRC_SECTION.match?(line)
+      if NPMRC_SECTION.match?(line) || line.lstrip.start_with?("[")
+        raise Unreadable, ".npmrc has an ini section header; refusing to parse"
+      end
       next if line.lstrip.start_with?(";", "#")
 
       key, sep, value = line.partition("=")
