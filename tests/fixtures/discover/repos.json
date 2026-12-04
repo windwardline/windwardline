@@ -1,0 +1,47 @@
+{
+  "total_count": 7,
+  "repositories": [
+    {
+      "name": "craft",
+      "full_name": "windwardline/craft",
+      "default_branch": "main",
+      "archived": false
+    },
+    {
+      "name": "levelflow-cloud",
+      "full_name": "windwardline/levelflow-cloud",
+      "default_branch": "main",
+      "archived": false
+    },
+    {
+      "name": "mimic",
+      "full_name": "windwardline/mimic",
+      "default_branch": "main",
+      "archived": false
+    },
+    {
+      "name": "pathfinder",
+      "full_name": "windwardline/pathfinder",
+      "default_branch": "main",
+      "archived": false
+    },
+    {
+      "name": "thats-extra",
+      "full_name": "windwardline/thats-extra",
+      "default_branch": "main",
+      "archived": false
+    },
+    {
+      "name": "windwardline",
+      "full_name": "windwardline/windwardline",
+      "default_branch": "main",
+      "archived": false
+    },
+    {
+      "name": "old-thing",
+      "full_name": "windwardline/old-thing",
+      "default_branch": "main",
+      "archived": true
+    }
+  ]
+}

@@ -1,0 +1,69 @@
+#!/bin/bash
+# Tests for scripts/lib/lockfiles.jq and scripts/lib/lockfile-path.jq, the one
+# definition of "lockfile" shared by the conformance checker and the OSV sweeper.
+
+set -u
+LC_ALL=C
+export LC_ALL
+
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+LIB=${LOCKFILES_LIB_UNDER_TEST:-$ROOT/scripts/lib}
+TMP=$(mktemp -d "${TMPDIR:-/tmp}/lockfiles-jq-test.XXXXXX")
+trap 'rm -rf "$TMP"' EXIT HUP INT TERM
+
+passes=0
+failures=0
+ok() { printf 'ok - %s\n' "$1"; passes=$((passes + 1)); }
+not_ok() { printf 'not ok - %s\n' "$1"; failures=$((failures + 1)); }
+
+TREE='{"tree":[
+  {"path":"package-lock.json","type":"blob"},
+  {"path":"apps/web/pnpm-lock.yaml","type":"blob"},
+  {"path":"node_modules/x/package-lock.json","type":"blob"},
+  {"path":"yarn.lock","type":"tree"},
+  {"path":"src/index.js","type":"blob"},
+  {"path":"not-package-lock.json","type":"blob"},
+  {"path":"package-lock.json","type":"blob"}
+]}'
+WANT='["apps/web/pnpm-lock.yaml","node_modules/x/package-lock.json","package-lock.json"]'
+
+run_filter() { printf '%s' "$TREE" | jq -L "$LIB" -c -f "$LIB/lockfiles.jq"; }
+
+# 1. Blobs only, sorted, unique; node_modules is not excluded; trees are skipped.
+got=$(run_filter 2>"$TMP/err")
+if [ "$got" = "$WANT" ]; then
+  ok 'tree yields exactly the sorted unique lockfile blobs'
+else
+  not_ok "tree filter gave: ${got:-<nothing>} $(head -c 200 "$TMP/err")"
+fi
+
+# 2. The path predicate alone, the form the dependabot site uses.
+got=$(printf '["bun.lockb","a/yarn.lock","pnpm-lock.yaml.bak","xyarn.lock"]' \
+  | jq -L "$LIB" -c 'include "lockfile-path"; [.[] | select(is_lockfile)]' 2>"$TMP/err")
+if [ "$got" = '["bun.lockb","a/yarn.lock"]' ]; then
+  ok 'is_lockfile anchors on the path segment'
+else
+  not_ok "is_lockfile gave: ${got:-<nothing>} $(head -c 200 "$TMP/err")"
+fi
+
+# 3. No copy of the regex survives anywhere in scripts/ outside scripts/lib/.
+copies=$(grep -rl --exclude-dir=lib 'package-lock\\\\.json' "$ROOT/scripts" 2>/dev/null || true)
+if [ -z "$copies" ]; then
+  ok 'no inline lockfile regex outside scripts/lib'
+else
+  not_ok "inline lockfile regex remains in: $copies"
+fi
+
+# 4. Mutation: an empty module must fail case 1.
+mkdir -p "$TMP/mut"
+: >"$TMP/mut/lockfile-path.jq"
+: >"$TMP/mut/lockfiles.jq"
+mut=$(printf '%s' "$TREE" | jq -L "$TMP/mut" -c -f "$TMP/mut/lockfiles.jq" 2>/dev/null)
+if [ "$mut" != "$WANT" ]; then
+  ok 'an empty lockfiles.jq is detected'
+else
+  not_ok 'an empty lockfiles.jq still passed'
+fi
+
+echo "lockfiles-jq: $passes passed, $failures failed"
+[ "$failures" -eq 0 ] && [ "$passes" -eq 4 ]

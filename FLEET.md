@@ -174,6 +174,28 @@ enforces it now:
   upgrade to. Precedent: craft and a since-retired repo, both for
   `extract-zip`, which has published no release since 2023. Never a blanket
   ignore, never an entry without a date.
+- **Fixable advisories are remediated by the fleet sweeper.**
+  `.github/workflows/fleet-osv-remediation.yml` in this repo runs
+  `scripts/osv-remediate.sh` daily at 14:07 UTC, one matrix leg per repo that
+  carries a lockfile. Each repo ends clean, with one lockfile-only pull request,
+  or with one issue when a lockfile change cannot fix the finding. The sweeper
+  edits lockfiles and nothing else. It never touches `osv-scanner.toml`,
+  `package.json`, `pnpm-workspace.yaml` or overrides, so a suppression or a
+  manifest change stays a human decision. A fixed version waits out a
+  seven-day soak: npm through `--before`, pnpm through the governing
+  `minimumReleaseAge`, which must be at least 10080 or the leg errors. A change
+  to a soak-exempt package goes to a person. Resolution is pinned to
+  registry.npmjs.org. Each leg's App token is scoped to its own repo and to
+  contents, pull requests and issues. The App has held Issues: Read and write
+  since 2026-12-03. No repo-controlled code runs with the token in its
+  environment. The sweeper acts only on pull requests and issues its own bot
+  login opened. It arms auto-merge only on a head it verified, against the
+  default branch, and the repo's CI and ruleset decide the merge. To stop a
+  sweeper PR, close it. The next run re-arms a disarmed PR, and a close holds
+  for 7 days. The App installation covers every repo, so nothing is seeded into
+  fleet-template. Tests: `tests/osv-remediate-test.sh` and
+  `tests/osv-lockfile-diff-test.rb`. Design:
+  `docs/superpowers/specs/2026-12-03-osv-remediation-sweeper-design.md`.
 - `.github/workflows/claude-review.yml` — the thin caller of exactly
   `windwardline/windwardline/.github/workflows/claude-review.yml@main`, the
   fleet's sole mutable `uses:` reference. The central ref is deliberate: one
@@ -1179,6 +1201,14 @@ drift, reported per repo and named for what it is.
    auto-merge lane and scratch-clone helper to their canonical blobs at this
    repo's captured default-branch commit; and re-derives whether any exempt repo
    now carries a dependency manifest that requires vulnerability alerts.
+
+   It checks the OSV remediation sweeper, which shares the checker's lockfile
+   recognition in `scripts/lib/lockfiles.jq`. It reports
+   `sweeper:missing-workflow`, `sweeper:no-daily-cron`, `sweeper:no-runs`, and
+   `sweeper:stale-run` when the latest scheduled run was not a success or is
+   older than 48 hours. It reports `sweeper:osv-version-mismatch:<repo>` when
+   the workflow's `OSV_SCANNER_VERSION` differs from that repo's reusable OSV
+   pin tag, and `sweeper:no-gate-pins` when no live pin exists to compare.
 
    It then passes the same immutable repo-to-SHA snapshot to
    `scripts/verify-action-pins.sh`, which resolves every third-party action pin

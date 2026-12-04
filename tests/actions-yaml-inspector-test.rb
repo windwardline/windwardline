@@ -1313,4 +1313,37 @@ class ActionsYamlInspectorTest < Minitest::Test
       ActionsYamlInspector.dependabot_analysis(parsed)
     end
   end
+  def test_sweeper_analysis_reads_daily_crons_and_the_scanner_version
+    parsed = parse(<<~YAML)
+      name: Fleet OSV remediation
+      on:
+        schedule:
+          - cron: "7 14 * * *"
+          - cron: "0 9 * * 1"
+        workflow_dispatch:
+      env:
+        OSV_SCANNER_VERSION: v2.7.1
+      jobs: {}
+    YAML
+
+    analysis = ActionsYamlInspector.sweeper_analysis(parsed)
+    assert_equal ["7 14 * * *"], analysis.fetch("daily_crons")
+    assert_equal "v2.7.1", analysis.fetch("osv_scanner_version")
+  end
+
+  def test_sweeper_analysis_reports_absence_rather_than_inventing_values
+    parsed = parse("on: workflow_dispatch\njobs: {}\n")
+
+    analysis = ActionsYamlInspector.sweeper_analysis(parsed)
+    assert_equal [], analysis.fetch("daily_crons")
+    assert_nil analysis.fetch("osv_scanner_version")
+  end
+
+  def test_sweeper_analysis_rejects_a_non_scalar_scanner_version
+    parsed = parse("on: workflow_dispatch\nenv:\n  OSV_SCANNER_VERSION: [v2.7.1]\njobs: {}\n")
+
+    assert_raises(ActionsYamlInspector::ParseError) do
+      ActionsYamlInspector.sweeper_analysis(parsed)
+    end
+  end
 end

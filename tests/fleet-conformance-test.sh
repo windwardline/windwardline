@@ -9,6 +9,8 @@ trap 'rm -rf "$TMP"' EXIT HUP INT TERM
 mkdir -p "$TMP/subject/scripts" "$TMP/subject/templates" "$TMP/bin"
 cp "$ROOT/scripts/fleet-conformance.sh" "$TMP/subject/scripts/fleet-conformance.sh"
 cp "$ROOT/scripts/actions_yaml_inspector.rb" "$TMP/subject/scripts/actions_yaml_inspector.rb"
+mkdir -p "$TMP/subject/scripts/lib"
+cp "$ROOT"/scripts/lib/*.jq "$TMP/subject/scripts/lib/"
 cp "$ROOT/templates/dependabot-auto-merge.yml" "$TMP/subject/templates/dependabot-auto-merge.yml"
 cp "$ROOT/templates/scratch-clone.sh" "$TMP/subject/templates/scratch-clone.sh"
 cp "$ROOT/templates/neon-branch-cleanup.yml" "$TMP/subject/templates/neon-branch-cleanup.yml"
@@ -887,6 +889,26 @@ suppression_body() {
   esac
 }
 
+sweeper_body() {
+  cron="    - cron: '7 14 * * *'"
+  version=v2.5.0
+  [ "$MOCK_SCENARIO" = sweeper_no_daily_cron ] && cron="    - cron: '7 14 * * 1'"
+  [ "$MOCK_SCENARIO" = sweeper_version_mismatch ] && version=v2.7.1
+  printf '%s\n' \
+    'name: Fleet OSV remediation' \
+    'on:' \
+    '  schedule:' \
+    "$cron" \
+    '  workflow_dispatch:' \
+    'env:' \
+    "  OSV_SCANNER_VERSION: $version" \
+    'jobs:' \
+    '  discover:' \
+    '    runs-on: ubuntu-latest' \
+    '    steps:' \
+    '      - run: "true"'
+}
+
 emit() {
   status=$1
   body=$2
@@ -1014,6 +1036,27 @@ case "$endpoint" in
     ;;
   repos/windwardline/windwardline/contents/templates/dependabot-auto-merge.yml*)
     emit 200 "{\"sha\":\"$canonical_sha\",\"content\":\"WA==\"}"
+    ;;
+  repos/windwardline/windwardline/contents/.github/workflows/fleet-osv-remediation.yml*)
+    case "$MOCK_SCENARIO" in
+      sweeper_missing_workflow) emit 404 '{"message":"Not Found"}' ;;
+      sweeper_workflow_refused) emit 403 '{"message":"Forbidden"}' ;;
+      *) emit 200 "$(content_json "$(sweeper_body)")" ;;
+    esac
+    ;;
+  "repos/windwardline/windwardline/actions/workflows/fleet-osv-remediation.yml/runs?event=schedule&per_page=1")
+    case "$MOCK_SCENARIO" in
+      sweeper_no_runs) emit 200 '{"total_count":0,"workflow_runs":[]}' ;;
+      sweeper_runs_refused) emit 403 '{"message":"Forbidden"}' ;;
+      *)
+        run_age=3600
+        conclusion=success
+        [ "$MOCK_SCENARIO" = sweeper_stale_run ] && run_age=259200
+        [ "$MOCK_SCENARIO" = sweeper_failed_run ] && conclusion=failure
+        created=$(jq -nr --argjson age "$run_age" '(now - $age) | floor | todate')
+        emit 200 "{\"total_count\":1,\"workflow_runs\":[{\"id\":7,\"event\":\"schedule\",\"status\":\"completed\",\"conclusion\":\"$conclusion\",\"created_at\":\"$created\"}]}"
+        ;;
+    esac
     ;;
   repos/windwardline/ops/contents/credentials.tsv*)
     # $'...' so the tabs are REAL tabs. With printf '%s' they stay literal
@@ -2177,6 +2220,16 @@ run_case expected-scan-cannot-delete-itself no_scan 1 'dependency-scan:missing-l
 run_case nested-lockfile-remains-in-scan-population nested_lockfile_no_scan 1 'dependency-scan:missing-live-job|missing.*dependency.scan'
 run_case nested-lockfile-with-scan-is-conformant nested_lockfile 0 'Fleet conformant'
 run_case nested-lockfile-inputs-must-match-tree nested_lockfile_mismatch 1 'lockfile-population-mismatch'
+run_case sweeper-conformant valid 0 'Remediation sweeper conformant'
+run_case sweeper-missing-workflow sweeper_missing_workflow 1 'sweeper:missing-workflow'
+run_case sweeper-no-daily-cron sweeper_no_daily_cron 1 'sweeper:no-daily-cron'
+run_case sweeper-stale-run sweeper_stale_run 1 'sweeper:stale-run'
+run_case sweeper-failed-run-is-stale sweeper_failed_run 1 'sweeper:stale-run'
+run_case sweeper-no-runs sweeper_no_runs 1 'sweeper:no-runs'
+run_case sweeper-version-mismatch sweeper_version_mismatch 1 'sweeper:osv-version-mismatch:fixture'
+run_case sweeper-workflow-refusal-is-incomplete sweeper_workflow_refused 2 'fleet-osv-remediation.yml.*HTTP 403|refused'
+run_case sweeper-runs-refusal-is-incomplete sweeper_runs_refused 2 'fleet-osv-remediation.yml.*HTTP 403|refused'
+run_case sweeper-tie-without-gate-pins-is-drift no_scan 1 'sweeper:no-gate-pins'
 run_case zero-expected-scan-population-aborts no_lockfile 2 'expected.*scan population.*zero|lockfile population.*zero'
 run_case dependabot-ecosystems-are-tree-derived ecosystem_missing 1 'dependabot:ecosystem-path-population'
 run_case cooldown-is-per-lane cooldown_split 1 'cooldown:.*lane|cooldown.*github-actions'
