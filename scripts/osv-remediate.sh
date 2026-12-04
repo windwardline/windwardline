@@ -19,6 +19,7 @@ here=$(cd "$(dirname "$(readlink -f "$0" 2>/dev/null || echo "$0")")" && pwd)
 LIB="$here/lib"
 NODE_MAJOR_HELPER="$here/osv_node_major.rb"
 DIFF_HELPER="$here/osv_lockfile_diff.rb"
+RELEASE_AGE_HELPER="$here/osv_pnpm_release_age.rb"
 OWNER=windwardline
 LABEL=osv-remediation
 ISSUE_MARKER='<!-- osv-remediation -->'
@@ -131,7 +132,7 @@ discover() {
 # ---- remediate --------------------------------------------------------------
 
 # Summary-line state; `-` until known.
-r_repo=- r_locks=- r_pkgs=- r_findings=- summarized=0 work='' dry=0
+r_repo=- r_locks=- r_pkgs=- r_findings=- summarized=0 work='' dry=0 release_age=
 
 # scrub TEXT: the token never leaves this process; one line, bounded.
 scrub() {
@@ -454,7 +455,7 @@ pr_body() {
     alerts=$(jq -c --arg p "$pkg" --arg t "$text" '. + {($p): $t}' <<<"$alerts")
   done
   body=$(jq -r --slurpfile B "$work/before.json" --slurpfile A "$work/after.json" --argjson alerts "$alerts" \
-    --arg kind "$kind" --arg before "$before_iso" --argjson nlocks "${#locks[@]}" '
+    --arg kind "$kind" --arg before "$before_iso" --arg age "$release_age" --argjson nlocks "${#locks[@]}" '
     def vers($scan; $pkg; $locks):
       [$scan.results[] | select(.source.path as $s | $locks | index($s)) | .packages[]?
        | select(.package.name == $pkg) | .package.version] | unique;
@@ -466,7 +467,7 @@ pr_body() {
       + ($rows | join("\n"))
       + "\n\nScanner before: \(.count) finding(s) across \($nlocks) lockfile(s).\nScanner after: none.\n\n"
       + (if $kind == "npm" then "Soak: no version published after \($before) was eligible."
-         else "Soak: the repository'"'"'s own `minimumReleaseAge` applied." end)
+         else "Soak: the repository'"'"'s own `minimumReleaseAge` of \($age) minutes applied." end)
       + "\n\nOpened by the fleet OSV remediation sweeper."' "$work/findings.json") || fail "could not build the PR body"
 }
 
@@ -553,6 +554,16 @@ remediate() {
     real=$(realpath "$clone/$p") || fail "could not resolve $p"
     [ "$real" = "$root/$p" ] || fail "$p resolves through a symlink"
   done
+  # pnpm resolves under the repository's own minimumReleaseAge, and the PR
+  # merges unattended, so that setting must hold the 7-day soak. Checked
+  # before the scan, so a repo without it errors every day, clean or not.
+  if [ "$kind" = pnpm ]; then
+    release_age=$(untrusted ruby "$RELEASE_AGE_HELPER" "$clone" 2>"$work/age.err") ||
+      fail "could not read pnpm minimumReleaseAge: $(cat "$work/age.err")"
+    if ! [[ $release_age =~ ^[0-9]{1,9}$ ]] || [ "$release_age" -lt $((SOAK / 60)) ]; then
+      fail "pnpm minimumReleaseAge $release_age is below the 7-day soak"
+    fi
+  fi
 
   # 3. Scan.
   scan "$work/before.json"

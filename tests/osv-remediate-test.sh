@@ -543,6 +543,7 @@ make_remote() {
   if [ "$2" = pnpm ]; then
     cp "$RFIX/pnpm-package.json" "$src/package.json"
     cp "$RFIX/pnpm-lock.yaml" "$src/pnpm-lock.yaml"
+    cp "$RFIX/pnpm-workspace.yaml" "$src/pnpm-workspace.yaml"
   else
     cp "$RFIX/package.json" "$src/package.json"
     cp "$RFIX/lock-before.json" "$src/package-lock.json"
@@ -1226,6 +1227,102 @@ remediate_rejects_symlinked_lockfile() {
   lacks 'lockfile under a symlinked directory: never scanned' "$TMP/tool.log" '^(osv-scanner|npm update)'
 }
 
+# pnpm_settings WORKSPACE NPMRC: replace pathfinder's pnpm-workspace.yaml and
+# .npmrc on main with these contents; `-` removes the file.
+pnpm_settings() {
+  local src=$TMP/src-pathfinder
+  if [ "$1" = - ]; then rm -f "$src/pnpm-workspace.yaml"; else printf '%s\n' "$1" >"$src/pnpm-workspace.yaml"; fi
+  if [ "$2" = - ]; then rm -f "$src/.npmrc"; else printf '%s\n' "$2" >"$src/.npmrc"; fi
+  commit_remote pathfinder
+}
+
+# pnpm_age_refused NAME WANT_VALUE: the run errors on the soak and updates nothing.
+pnpm_age_refused() {
+  check "$1: exit 1" "$rc" 1
+  action "$1: error" "error: pnpm minimumReleaseAge $2 is below the 7-day soak"
+  lacks "$1: no update ran" "$TMP/tool.log" '^pnpm update'
+  lacks "$1: nothing written" "$TMP/gh.log" "$WRITES"
+}
+
+pnpm_without_release_age_errors() {
+  reset_case pnpm
+  OSV_MARKER='7.0.6'
+  pnpm_settings - -
+  remediate "$PATHFINDER"
+  pnpm_age_refused 'no pnpm-workspace.yaml, no .npmrc' unset
+  reset_case pnpm
+  OSV_MARKER='7.0.6'
+  pnpm_settings $'packages:\n  - .' 'registry=https://registry.npmjs.org/'
+  remediate "$PATHFINDER"
+  pnpm_age_refused 'neither file sets the release age' unset
+  reset_case pnpm
+  OSV_MARKER='7.0.6'
+  pnpm_settings 'packages: [' -
+  remediate "$PATHFINDER"
+  check 'malformed pnpm-workspace.yaml: exit 1' "$rc" 1
+  case $(printf '%s' "$out" | cut -f5) in
+    'error: could not read pnpm minimumReleaseAge: '*) ok 'malformed pnpm-workspace.yaml: error names the setting' ;;
+    *) not_ok "malformed pnpm-workspace.yaml: $(printf '%s' "$out" | cut -f5)" ;;
+  esac
+  lacks 'malformed pnpm-workspace.yaml: no update ran' "$TMP/tool.log" '^pnpm update'
+  reset_case pnpm
+  OSV_MARKER='7.0.6'
+  printf 'minimumReleaseAge: 10080\n' >"$TMP/outside-workspace.yaml"
+  rm "$TMP/src-pathfinder/pnpm-workspace.yaml"
+  ln -s "$TMP/outside-workspace.yaml" "$TMP/src-pathfinder/pnpm-workspace.yaml"
+  commit_remote pathfinder
+  remediate "$PATHFINDER"
+  action 'symlinked pnpm-workspace.yaml: refused, never followed' \
+    'error: could not read pnpm minimumReleaseAge: pnpm-workspace.yaml is a symlink'
+  # A clean repo is still refused: the setting is checked before the scan.
+  reset_case pnpm
+  OSV_BEFORE=$RFIX/osv-after.json
+  pnpm_settings - -
+  remediate "$PATHFINDER"
+  pnpm_age_refused 'clean scan without the setting' unset
+}
+
+pnpm_short_release_age_errors() {
+  reset_case pnpm
+  OSV_MARKER='7.0.6'
+  pnpm_settings 'minimumReleaseAge: 1440' -
+  remediate "$PATHFINDER"
+  pnpm_age_refused 'one-day release age' 1440
+  reset_case pnpm
+  OSV_MARKER='7.0.6'
+  pnpm_settings 'minimumReleaseAge: 7d' -
+  remediate "$PATHFINDER"
+  pnpm_age_refused 'non-integer release age' '"7d"'
+  reset_case pnpm
+  OSV_MARKER='7.0.6'
+  pnpm_settings - 'minimum-release-age=60'
+  remediate "$PATHFINDER"
+  pnpm_age_refused '.npmrc release age of an hour' 60
+  # The workspace file wins over .npmrc, as pnpm reads it.
+  reset_case pnpm
+  OSV_MARKER='7.0.6'
+  pnpm_settings 'minimumReleaseAge: 1440' 'minimum-release-age=20160'
+  remediate "$PATHFINDER"
+  pnpm_age_refused 'workspace value wins over .npmrc' 1440
+}
+
+pnpm_release_age_accepted() {
+  reset_case pnpm
+  OSV_MARKER='7.0.6'
+  PNPM_AFTER=$RFIX/pnpm-lock-after.yaml
+  remediate "$PATHFINDER"
+  check 'release age 10080: exit 0' "$rc" 0
+  action 'release age 10080: a PR' 'pr #90'
+  has 'release age 10080: the PR body states the value read' "$TMP/gh.bodies" 'minimumReleaseAge` of 10080 minutes'
+  reset_case pnpm
+  OSV_MARKER='7.0.6'
+  PNPM_AFTER=$RFIX/pnpm-lock-after.yaml
+  pnpm_settings $'packages:\n  - .' 'minimum-release-age=20160'
+  remediate "$PATHFINDER"
+  action 'release age from .npmrc: a PR' 'pr #90'
+  has 'release age from .npmrc: the PR body states the value read' "$TMP/gh.bodies" 'minimumReleaseAge` of 20160 minutes'
+}
+
 # run_mutant CASE SCRIPT: run CASE against SCRIPT with its output hidden and
 # its results kept out of the totals; sets mutant_failures.
 run_mutant() {
@@ -1404,6 +1501,17 @@ mutation_remediate_regular_file() {
   else not_ok "mutation (j) survived: $mutant_failures failures"; fi
 }
 
+# Mutation (k): a remediate that never checks the pnpm release age updates
+# without the soak, and is caught.
+# shellcheck disable=SC2016 # the fragment is script text, not an expansion
+mutation_pnpm_soak_check() {
+  mutate k 'fail "pnpm minimumReleaseAge $release_age is below the 7-day soak"' ':' pnpm_short_release_age_errors
+  [ "$mutant_failures" -lt 0 ] && return
+  if [ "$mutant_failures" -gt 0 ] && grep -q '^pnpm update' "$TMP/tool.log"; then
+    ok 'mutation (k): a pnpm update under a one-day release age is caught by pnpm_short_release_age_errors'
+  else not_ok "mutation (k) survived: $mutant_failures failures"; fi
+}
+
 CASES="
 classify_fixable
 classify_takes_highest_fix_per_package
@@ -1467,6 +1575,9 @@ other_bot_pr_untouched
 rearm_refused_when_pr_has_extra_file
 rearm_refused_when_head_moved
 remediate_rejects_symlinked_lockfile
+pnpm_without_release_age_errors
+pnpm_short_release_age_errors
+pnpm_release_age_accepted
 mutation_lockfile_only_check
 mutation_empty_population
 mutation_tooling_token
@@ -1477,6 +1588,7 @@ mutation_files_check
 mutation_fresh_head_pin
 mutation_discover_mode_check
 mutation_remediate_regular_file
+mutation_pnpm_soak_check
 "
 
 for c in $CASES; do "$c"; done
