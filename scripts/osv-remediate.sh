@@ -153,8 +153,9 @@ on_exit() {
 }
 
 # untrusted CMD...: run a tool that reads the cloned repo (its config, scripts,
-# pnpmfile) with every GitHub token removed from its environment. The App token
-# can write to the whole fleet; code from one repo must never see it.
+# pnpmfile) with every GitHub token removed from its environment. The token
+# can write contents, pull requests and issues in this repo; repo code must
+# never run with it in its environment.
 untrusted() { env -u GH_TOKEN -u GITHUB_TOKEN -u GH_ENTERPRISE_TOKEN "$@"; }
 
 # authgit ARGS...: git with the token as a header for this command only, so no

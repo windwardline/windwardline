@@ -6,8 +6,10 @@
 # never hides the others, and a failed leg fails the run.
 #
 # Runs on the auto-merge App's installation token, the same credential the
-# fleet-credential-canary proves daily. The token reaches only the steps that
-# call the script; the script scrubs it from repo tooling itself.
+# fleet-credential-canary proves daily. Each mint is narrowed: discover reads
+# contents; each remediate leg is scoped to its own repo with contents,
+# pull-requests and issues write. The token reaches only the steps that call
+# the script, and the script runs repo tooling without it in the environment.
 name: Fleet OSV remediation
 
 on:
@@ -58,6 +60,7 @@ jobs:
           app-id: ${{ secrets.FLEET_AUTOMERGE_APP_ID }}
           private-key: ${{ secrets.FLEET_AUTOMERGE_PRIVATE_KEY }}
           owner: windwardline
+          permission-contents: read
 
       - name: Discover targets
         id: discover
@@ -104,6 +107,9 @@ jobs:
           private-key: ${{ secrets.FLEET_AUTOMERGE_PRIVATE_KEY }}
           owner: windwardline
           repositories: ${{ matrix.target.repo }}
+          permission-contents: write
+          permission-pull-requests: write
+          permission-issues: write
 
       - name: Set up Node
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
