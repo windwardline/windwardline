@@ -174,6 +174,31 @@ enforces it now:
   upgrade to. Precedent: craft and a since-retired repo, both for
   `extract-zip`, which has published no release since 2023. Never a blanket
   ignore, never an entry without a date.
+- **Fixable advisories are remediated by the fleet sweeper.**
+  `.github/workflows/fleet-osv-remediation.yml` in this repo runs
+  `scripts/osv-remediate.sh` daily at 14:07 UTC, one matrix leg per repo that
+  carries a lockfile. Each repo ends clean, with one lockfile-only pull request,
+  or with one issue when a lockfile change cannot fix the finding. The sweeper
+  edits lockfiles and nothing else. It never touches `osv-scanner.toml`,
+  `package.json`, `pnpm-workspace.yaml` or overrides, so a suppression or a
+  manifest change stays a human decision. A fixed version is used only after a
+  seven-day soak, and resolution is pinned to registry.npmjs.org. Each leg mints
+  an App token scoped to its own repo, and the repo's own tooling never sees it.
+  The sweeper acts only on pull requests and issues its own bot login opened.
+  It arms auto-merge only on a head it verified, against the default branch,
+  and the repo's CI and ruleset decide the merge. The App needs
+  `issues: write` and `pull_requests: write`; granting `issues` is an owner
+  action in the App settings. Nothing is seeded into fleet-template: the App
+  installation covers every repo, so a new repo is in scope the day it exists.
+  The sweeper and the checker share one lockfile recognition,
+  `scripts/lib/lockfiles.jq`. The checker reports `sweeper:missing-workflow`,
+  `sweeper:no-daily-cron`, `sweeper:no-runs`, `sweeper:stale-run` when the
+  latest scheduled run failed or is older than 48 hours, and
+  `sweeper:osv-version-mismatch:<repo>` when the workflow's
+  `OSV_SCANNER_VERSION` differs from that repo's reusable OSV pin tag, or
+  `sweeper:no-gate-pins` when no live pin exists to compare. Tests:
+  `tests/osv-remediate-test.sh` and `tests/osv-lockfile-diff-test.rb`. Design:
+  `docs/superpowers/specs/2026-12-03-osv-remediation-sweeper-design.md`.
 - `.github/workflows/claude-review.yml` — the thin caller of exactly
   `windwardline/windwardline/.github/workflows/claude-review.yml@main`, the
   fleet's sole mutable `uses:` reference. The central ref is deliberate: one

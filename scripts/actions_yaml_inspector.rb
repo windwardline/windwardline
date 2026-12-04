@@ -340,6 +340,20 @@ module ActionsYamlInspector
     }
   end
 
+  # The fleet OSV remediation sweeper's schedule and scanner pin. The checker
+  # compares the pin to every repo's reusable OSV job tag, so an absent env
+  # entry is reported as nil and a non-scalar one is a parse failure.
+  def sweeper_analysis(parsed)
+    root = parsed.root
+    env = root.fetch("env", nil)
+    raise ParseError, "workflow env must be a mapping" unless env.nil? || env.is_a?(Hash)
+
+    version = env && env["OSV_SCANNER_VERSION"]
+    raise ParseError, "OSV_SCANNER_VERSION must be a scalar" unless version.nil? || version.is_a?(String)
+
+    { "daily_crons" => daily_crons(root["on"]), "osv_scanner_version" => version }
+  end
+
   def dependabot_analysis(parsed)
     unless parsed.root["version"] == "2"
       raise ParseError, "Dependabot version must be the scalar 2"
@@ -1023,8 +1037,10 @@ if $PROGRAM_NAME == __FILE__
       puts JSON.generate(ActionsYamlInspector.security_analysis(parsed))
     when "dependabot"
       puts JSON.generate(ActionsYamlInspector.dependabot_analysis(parsed))
+    when "sweeper"
+      puts JSON.generate(ActionsYamlInspector.sweeper_analysis(parsed))
     else
-      warn "usage: #{File.basename(__FILE__)} {pr-trigger|uses|security|dependabot}"
+      warn "usage: #{File.basename(__FILE__)} {pr-trigger|uses|security|dependabot|sweeper}"
       exit 2
     end
   rescue ActionsYamlInspector::ParseError, KeyError => e

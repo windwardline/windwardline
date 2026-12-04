@@ -2661,6 +2661,7 @@ fi
 # so its schedule guard is named rather than silently skipped.
 echo
 scan_fail=0; scan_expected=0; scan_seen=0; scan_held=0
+OSV_PIN_ROWS=""
 for r in $ALL; do
   scan_hold_registered=0
   scan_hold_observed=0
@@ -2747,6 +2748,23 @@ for r in $ALL; do
     scan_fail=1
   fi
   scan_seen=$((scan_seen + 1))
+  # The sweeper pass below compares each live scan's reusable-workflow pin tag
+  # to the scanner version the sweeper runs. The tag is the pin comment the
+  # action-pin audit already proves matches the SHA.
+  if ! osv_uses=$(printf '%s' "$body" | ruby "$YAML_INSPECTOR" uses 2>/dev/null); then
+    die_incomplete "$r security.yml uses entries could not be parsed for the sweeper version tie."
+  fi
+  osv_tags=$(printf '%s' "$osv_uses" | jq -r '
+    [.[] | select(.value | startswith("google/osv-scanner-action/.github/workflows/osv-scanner-reusable.yml@"))
+     | if .comment_token == "" then "untagged" else .comment_token end] | unique | .[]
+  ') || die_incomplete "$r reusable OSV pin tags could not be derived."
+  [ -n "$osv_tags" ] || die_incomplete "$r has a live OSV job but no reusable OSV uses entry was derived."
+  while IFS= read -r osv_tag; do
+    [ -n "$osv_tag" ] && OSV_PIN_ROWS="$OSV_PIN_ROWS$r $osv_tag
+"
+  done <<EOF
+$osv_tags
+EOF
   if [ "$daily_count" -eq 0 ]; then
     printf '%-22s %s\n' "$r" "dependency-scan:no-daily-cron"
     scan_fail=1
@@ -2821,6 +2839,77 @@ done
   || die_incomplete "expected dependency-scan lockfile population is zero; refusing a vacuous pass."
 if [ "$scan_fail" -eq 0 ]; then
   echo "Dependency scan cadence conformant — $scan_seen live scan repo(s) across $scan_expected expected lockfile repo(s), every live scan with a daily cron; $scan_held held guard(s)."
+else
+  fail=1
+fi
+
+# The OSV remediation sweeper (FLEET.md "Fixable advisories are remediated by
+# the fleet sweeper"). One workflow in this repo fixes every repo's lockfile
+# advisories, so the checker proves it exists with a daily cron, that its
+# latest scheduled run succeeded within 48 hours, and that it runs the same
+# osv-scanner version every repo's gate pins. A version split would let the
+# sweeper call a lockfile clean that the repo's own gate still fails. No
+# scheduled run at all is drift: a workflow that has never run proves nothing.
+echo
+sweeper_fail=0
+sweeper_path=.github/workflows/fleet-osv-remediation.yml
+if optional_content "repos/$OWNER/windwardline/contents/$sweeper_path?ref=$WINDWARDLINE_SHA" \
+  "$OWNER/windwardline $sweeper_path"; then
+  if ! sweeper_analysis=$(printf '%s' "$CONTENT" | ruby "$YAML_INSPECTOR" sweeper 2>/dev/null); then
+    die_incomplete "$OWNER/windwardline $sweeper_path could not be parsed."
+  fi
+  printf '%s' "$sweeper_analysis" | jq -e '
+    type == "object" and (.daily_crons | type == "array")
+    and (.osv_scanner_version | type == "string" or type == "null")
+  ' >/dev/null 2>&1 || die_incomplete "$sweeper_path inspector returned an unexpected response shape."
+  if [ "$(printf '%s' "$sweeper_analysis" | jq -r '.daily_crons | length')" -eq 0 ]; then
+    printf '%-22s %s\n' windwardline "sweeper:no-daily-cron"
+    sweeper_fail=1
+  fi
+  sweeper_version=$(printf '%s' "$sweeper_analysis" | jq -r '.osv_scanner_version // ""')
+  [ -n "$sweeper_version" ] || die_incomplete "$sweeper_path declares no OSV_SCANNER_VERSION; the version tie cannot be evaluated."
+  # The dependency-scan pass dies if a live job yields no tag, so an empty
+  # population means no repo has a live scan. That pass already reports each
+  # missing job; this one refuses to call an unexamined tie conformant.
+  if [ -z "$OSV_PIN_ROWS" ]; then
+    printf '%-22s %s\n' windwardline "sweeper:no-gate-pins — no live reusable OSV job exists to compare $sweeper_version against"
+    sweeper_fail=1
+  fi
+  while read -r pin_repo pin_tag; do
+    [ -n "$pin_repo" ] || continue
+    if [ "$pin_tag" != "$sweeper_version" ]; then
+      printf '%-22s %s\n' "$pin_repo" "sweeper:osv-version-mismatch:$pin_repo — gate pins $pin_tag, sweeper runs $sweeper_version"
+      sweeper_fail=1
+    fi
+  done <<EOF
+$OSV_PIN_ROWS
+EOF
+  required_json "repos/$OWNER/windwardline/actions/workflows/fleet-osv-remediation.yml/runs?event=schedule&per_page=1" \
+    "$OWNER/windwardline $sweeper_path scheduled runs"
+  json_shape "$OWNER/windwardline $sweeper_path scheduled runs" '
+    type == "object" and (.total_count | type == "number") and (.workflow_runs | type == "array")
+    and all(.workflow_runs[];
+      .event == "schedule" and (.created_at | type == "string")
+      and (.conclusion | type == "string" or type == "null"))
+  '
+  if [ "$(printf '%s' "$JSON" | jq -r '.workflow_runs | length')" -eq 0 ]; then
+    printf '%-22s %s\n' windwardline "sweeper:no-runs — no scheduled run exists, so nothing has been remediated"
+    sweeper_fail=1
+  else
+    sweeper_age=$(printf '%s' "$JSON" | jq -r '.workflow_runs[0].created_at | now - fromdateiso8601 | floor') \
+      || die_incomplete "$sweeper_path latest scheduled run time could not be parsed."
+    sweeper_conclusion=$(printf '%s' "$JSON" | jq -r '.workflow_runs[0].conclusion // "pending"')
+    if [ "$sweeper_conclusion" != success ] || [ "$sweeper_age" -gt 172800 ]; then
+      printf '%-22s %s\n' windwardline "sweeper:stale-run — latest scheduled run is $sweeper_conclusion, $((sweeper_age / 3600))h old (limit 48h)"
+      sweeper_fail=1
+    fi
+  fi
+else
+  printf '%-22s %s\n' windwardline "sweeper:missing-workflow — $sweeper_path is absent on main"
+  sweeper_fail=1
+fi
+if [ "$sweeper_fail" -eq 0 ]; then
+  echo "Remediation sweeper conformant — daily cron, latest scheduled run succeeded within 48h, osv-scanner $sweeper_version matches every gate pin."
 else
   fail=1
 fi

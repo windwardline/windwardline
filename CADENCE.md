@@ -99,6 +99,9 @@ owner-decision items last. Its eight steps are the complete pathway named by
    which a status line cannot — but it should now rarely be the *first* to know.
    If this sweep finds a red the daily check did not report, that is itself the
    finding: the daily check is broken or blind, and it is fixed before the red.
+   **Read the OSV sweeper's last seven runs** (`fleet-osv-remediation.yml` in
+   this repo) leg by leg in each step summary; any leg whose outcome is
+   `error: ...` is a finding, whatever the run concluded.
 3. **Open-issue and open-PR sweep** — enumerate open issues across every
    non-archived repository under the account, templates and checker exceptions
    included. Automated alert issues
