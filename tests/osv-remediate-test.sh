@@ -1343,7 +1343,60 @@ EOF
   OSV_MARKER='7.0.6'
   pnpm_settings - 'minimum-release-age="10080"'
   remediate "$PATHFINDER"
-  pnpm_age_refused '.npmrc release age in quotes' '"10080"'
+  npmrc_refused '.npmrc release age in quotes' 1 minimum-release-age 'age is not plain digits'
+}
+
+# npmrc_refused NAME LINE KEY WHY: the run errors on an .npmrc release-age line
+# it cannot read plainly, naming the line and key and never the value.
+npmrc_refused() {
+  check "$1: exit 1" "$rc" 1
+  action "$1: error" "error: could not read pnpm minimumReleaseAge: .npmrc line $2: $4 for key \"$3\""
+  lacks "$1: no update ran" "$TMP/tool.log" '^pnpm update'
+  lacks "$1: nothing written" "$TMP/gh.log" "$WRITES"
+}
+
+# A line the parser cannot read plainly is an error, whatever the workspace
+# file says, so no exempt package can pass as unlisted.
+pnpm_npmrc_unreadable_refused() {
+  local rc_line key why
+  while IFS='|' read -r rc_line key why; do
+    pnpm_exempt '' "$rc_line"
+    remediate "$PATHFINDER"
+    npmrc_refused ".npmrc ($rc_line)" 1 "$key" "$why"
+  done <<'EOF'
+minimum-release-age-exclude="cross-spawn"|minimum-release-age-exclude|exclude entry is not a plain package name
+minimum-release-age-exclude[]='cross-spawn'|minimum-release-age-exclude[]|exclude entry is not a plain package name
+minimum-release-age-exclude=${EXEMPT}|minimum-release-age-exclude|exclude entry is not a plain package name
+minimum-release-age-exclude=cross-spawn # soak|minimum-release-age-exclude|exclude entry is not a plain package name
+minimum-release-age-exclude=cross-spawn ; soak|minimum-release-age-exclude|exclude entry is not a plain package name
+minimum-release-age=10080 # a week|minimum-release-age|age is not plain digits
+minimum-release-age=${AGE}|minimum-release-age|age is not plain digits
+minimumReleaseAge=10080|minimumReleaseAge|unrecognised release-age key
+minimumReleaseAgeExclude=cross-spawn|minimumReleaseAgeExclude|unrecognised release-age key
+minimum_release_age=10080|minimum_release_age|unrecognised release-age key
+Minimum-Release-Age-Exclude=cross-spawn|Minimum-Release-Age-Exclude|unrecognised release-age key
+EOF
+  # A key with no value to read is refused too.
+  pnpm_exempt '' 'minimum-release-age-exclude'
+  remediate "$PATHFINDER"
+  npmrc_refused '.npmrc release-age key with no =' 1 minimum-release-age-exclude 'no plain value'
+  # The line number counts the lines before it.
+  pnpm_exempt '' $'registry=https://registry.npmjs.org/\n\nminimum-release-age-exclude="cross-spawn"'
+  remediate "$PATHFINDER"
+  npmrc_refused '.npmrc refusal names its line' 3 minimum-release-age-exclude 'exclude entry is not a plain package name'
+}
+
+# Plain lines are read as before.
+pnpm_npmrc_plain_accepted() {
+  pnpm_exempt '' 'minimum-release-age-exclude=@scope/*,foo'
+  remediate "$PATHFINDER"
+  action '.npmrc plain exclude list: a PR' 'pr #90'
+  reset_case pnpm
+  OSV_MARKER='7.0.6'
+  PNPM_AFTER=$RFIX/pnpm-lock-after.yaml
+  pnpm_settings - 'minimum-release-age=10080'
+  remediate "$PATHFINDER"
+  action '.npmrc plain age: a PR' 'pr #90'
 }
 
 # A lockfile in a subdirectory is governed by the nearest pnpm-workspace.yaml
@@ -1706,6 +1759,8 @@ pnpm_without_release_age_errors
 pnpm_short_release_age_errors
 pnpm_release_age_accepted
 pnpm_release_age_quoted_refused
+pnpm_npmrc_unreadable_refused
+pnpm_npmrc_plain_accepted
 pnpm_nested_lockfile_reads_its_own_workspace
 pnpm_exempt_package_change_errors
 pnpm_exemption_on_unrelated_package_ok

@@ -118,19 +118,40 @@ module OsvPnpmReleaseAge
     node.children.map(&:value)
   end
 
-  # npm's ini format: `;` and `#` start comments, the last age wins, and an
-  # exclude is read whether written `key=a,b` or repeated `key[]=a`.
+  # Fail closed: any .npmrc line whose key, lowercased and stripped of `-`,
+  # `_` and `[]`, contains minimumreleaseage is release-age config, and it is
+  # read only in the two plain spellings below with a plain value. Quotes,
+  # `${`, inline `;` or `#`, camelCase and every other spelling are refused,
+  # because npm, pnpm and this parser would otherwise read them differently.
+  # An error names the line and the key, never the value.
+  NPMRC_AGE = "minimum-release-age"
+  NPMRC_EXCLUDE = /\Aminimum-release-age-exclude(\[\])?\z/
+  NPMRC_AGE_VALUE = /\A[0-9]+\z/
+  NPMRC_EXCLUDE_ITEM = %r{\A(@[a-z0-9][a-z0-9._-]*/)?[a-z0-9*][a-z0-9._*-]*(@[^\s,]+)?\z}
+
   def from_npmrc(path)
     return {} unless present?(path)
 
     result = {}
-    File.foreach(path, mode: "r:UTF-8") do |line|
+    File.foreach(path, mode: "r:UTF-8").with_index(1) do |line, n|
       next if line.lstrip.start_with?(";", "#")
 
-      if (m = /\A\s*minimum-release-age\s*=\s*(.*?)\s*\z/.match(line))
-        result[:age] = [m[1], DECIMAL.match?(m[1])]
-      elsif (m = /\A\s*minimum-release-age-exclude(?:\[\])?\s*=\s*(.*?)\s*\z/.match(line))
-        (result[:exclude] ||= []).concat(m[1].split(/[\s,]+/).reject(&:empty?))
+      key, sep, value = line.partition("=")
+      key = key.strip
+      next unless key.downcase.delete("-_[]").include?("minimumreleaseage")
+
+      refuse = ->(why) { raise Unreadable, ".npmrc line #{n}: #{why} for key #{key.inspect}" }
+      refuse.call("no plain value") if sep.empty?
+      value = value.strip
+      if key == NPMRC_AGE
+        refuse.call("age is not plain digits") unless NPMRC_AGE_VALUE.match?(value)
+        result[:age] = [value, DECIMAL.match?(value)]
+      elsif NPMRC_EXCLUDE.match?(key)
+        items = value.split(/[\s,]+/).reject(&:empty?)
+        refuse.call("exclude entry is not a plain package name") unless items.all? { |i| NPMRC_EXCLUDE_ITEM.match?(i) }
+        (result[:exclude] ||= []).concat(items)
+      else
+        refuse.call("unrecognised release-age key")
       end
     end
     result
