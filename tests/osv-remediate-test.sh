@@ -542,10 +542,10 @@ make_remote() {
   mkdir -p "$src" "$bare"
   if [ "$2" = pnpm ]; then
     cp "$RFIX/pnpm-package.json" "$src/package.json"
-    cp "$RFIX/pnpm-lock.yaml" "$src/pnpm-lock.yaml"
+    cp "$RFIX/pnpm-lock.yaml.fixture" "$src/pnpm-lock.yaml"
     cp "$RFIX/pnpm-workspace.yaml" "$src/pnpm-workspace.yaml"
   else
-    cp "$RFIX/package.json" "$src/package.json"
+    cp "$RFIX/package.json.fixture" "$src/package.json"
     cp "$RFIX/lock-before.json" "$src/package-lock.json"
   fi
   tgit -C "$src" init -q
@@ -578,9 +578,12 @@ reset_case() {
   BOT_LOGIN=$BOT
 }
 
-# published_days_ago VERSION DAYS: registry time for VERSION, DAYS before NOW.
+# published_days_ago VERSION DAYS [array]: registry time for VERSION, DAYS
+# before NOW. npm before 12 prints `npm view PKG time --json` as an object;
+# npm 12 wraps that object in a one-element array, and `array` emits that.
 published_days_ago() {
-  jq -n --arg v "$1" --argjson t $((NOW - $2 * DAY)) '{($v): ($t | todate | sub("Z$"; ".123Z"))}' >"$NPM_TIME"
+  jq -n --arg v "$1" --argjson t $((NOW - $2 * DAY)) --arg shape "${3:-object}" \
+    '{($v): ($t | todate | sub("Z$"; ".123Z"))} | if $shape == "array" then [.] else . end' >"$NPM_TIME"
 }
 
 # remediate TARGET [ARGS...]: run remediate; sets out, err, rc.
@@ -714,6 +717,34 @@ outside_range_files_issue() {
   check 'outside range: exit 0' "$rc" 0
   action 'outside range: issue' 'issue #77'
   has 'outside range: reason named' "$TMP/gh.bodies" 'fix outside the declared range'
+}
+
+# npm 12 prints the time map as a one-element array; the clear date is read
+# from it all the same.
+soak_clear_date_from_array_shaped_npm_view() {
+  reset_case
+  NPM_AFTER=
+  published_days_ago 7.1.0 2 array
+  remediate "$CRAFT"
+  check 'soak, array-shaped npm view: exit 0' "$rc" 0
+  action 'soak, array-shaped npm view: issue' 'issue #77'
+  has 'soak, array-shaped npm view: clear date is publish + 7 days' "$TMP/gh.bodies" 'in 7-day soak until 2026-12-08'
+  lacks 'soak, array-shaped npm view: no registry error' "$TMP/gh.bodies" 'registry error'
+}
+
+# Any other shape is a registry error, never a guessed date.
+npm_view_time_bad_shape_is_registry_error() {
+  local shape t
+  t=$(jq -n --argjson t $((NOW - 2 * DAY)) '$t | todate')
+  for shape in '[]' "[{\"7.1.0\":\"$t\"},{\"7.1.0\":\"$t\"}]" "[\"$t\"]" "\"$t\"" '{}' '[{}]' "{\"7.1.0\":1}"; do
+    reset_case
+    NPM_AFTER=
+    printf '%s\n' "$shape" >"$NPM_TIME"
+    remediate "$CRAFT"
+    check "npm view time $shape: exit 1" "$rc" 1
+    action "npm view time $shape: registry error" 'error: registry error for cross-spawn; issue #77'
+    has "npm view time $shape: issue says so" "$TMP/gh.bodies" 'clear date unknown \(registry error\)'
+  done
 }
 
 manifest_touch_errors() {
@@ -1399,6 +1430,68 @@ pnpm_npmrc_plain_accepted() {
   action '.npmrc plain age: a PR' 'pr #90'
 }
 
+# ini splits lines on [\r\n]+, so a bare carriage return can end a comment and
+# start a key this parser would read as part of the comment. Refused outright,
+# wherever it sits.
+pnpm_npmrc_carriage_return_refused() {
+  local rc_text label
+  for rc_text in $'; note\rminimum-release-age-exclude=cross-spawn' $'registry=https://registry.npmjs.org/\r'; do
+    label=".npmrc with a carriage return (${rc_text//$'\r'/\\r})"
+    pnpm_exempt '' "$rc_text"
+    remediate "$PATHFINDER"
+    check "$label: exit 1" "$rc" 1
+    action "$label: refused" 'error: could not read pnpm minimumReleaseAge: .npmrc contains a carriage return; refusing to parse'
+    lacks "$label: no update ran" "$TMP/tool.log" '^pnpm update'
+    lacks "$label: nothing written" "$TMP/gh.log" "$WRITES"
+  done
+}
+
+# An ini section scopes the keys under it, which this parser does not model.
+# A section header line is refused, whatever keys follow it.
+pnpm_npmrc_section_refused() {
+  local rc_text label
+  for rc_text in $'[ci]\nminimum-release-age-exclude=cross-spawn' $'registry=https://registry.npmjs.org/\n  [x] ' '[]'; do
+    label=".npmrc section (${rc_text//$'\n'/ | })"
+    pnpm_exempt '' "$rc_text"
+    remediate "$PATHFINDER"
+    check "$label: exit 1" "$rc" 1
+    action "$label: refused" 'error: could not read pnpm minimumReleaseAge: .npmrc has an ini section header; refusing to parse'
+    lacks "$label: no update ran" "$TMP/tool.log" '^pnpm update'
+    lacks "$label: nothing written" "$TMP/gh.log" "$WRITES"
+  done
+  # A line that opens with a bracket is refused even without the close.
+  pnpm_exempt '' $'[ci\nminimum-release-age-exclude=cross-spawn'
+  remediate "$PATHFINDER"
+  action '.npmrc line opening with [: refused' \
+    'error: could not read pnpm minimumReleaseAge: .npmrc has an ini section header; refusing to parse'
+  # A bracket that is not the whole line is not a section.
+  pnpm_exempt '' $'; [not a section]\nminimum-release-age-exclude[]=react'
+  remediate "$PATHFINDER"
+  action '.npmrc bracket in a comment and a key: a PR' 'pr #90'
+}
+
+# ini trims JavaScript whitespace, which includes U+00A0, U+3000 and the BOM;
+# Ruby's \s and strip do not. Any non-ASCII byte is refused before a line is
+# read, so a section or comment cannot hide behind one. The bytes are written
+# as UTF-8 escapes so the case does not depend on the locale.
+pnpm_npmrc_non_ascii_refused() {
+  local rc_text label
+  for label in nbsp-section bom-start ideographic-space-key; do
+    case $label in
+      nbsp-section) rc_text=$'\xc2\xa0[ci]\nminimum-release-age-exclude=cross-spawn' ;;
+      bom-start) rc_text=$'\xef\xbb\xbf[ci]\nminimum-release-age-exclude=cross-spawn' ;;
+      ideographic-space-key) rc_text=$'\xe3\x80\x80minimum-release-age-exclude=cross-spawn' ;;
+    esac
+    pnpm_exempt '' "$rc_text"
+    remediate "$PATHFINDER"
+    check ".npmrc non-ASCII ($label): exit 1" "$rc" 1
+    action ".npmrc non-ASCII ($label): refused" \
+      'error: could not read pnpm minimumReleaseAge: .npmrc contains non-ASCII characters; refusing to parse'
+    lacks ".npmrc non-ASCII ($label): no update ran" "$TMP/tool.log" '^pnpm update'
+    lacks ".npmrc non-ASCII ($label): nothing written" "$TMP/gh.log" "$WRITES"
+  done
+}
+
 # A lockfile in a subdirectory is governed by the nearest pnpm-workspace.yaml
 # at or above it, not the repository root's.
 pnpm_nested_lockfile_reads_its_own_workspace() {
@@ -1562,14 +1655,15 @@ mutation_empty_population() {
     not_ok 'mutation (b) survived'
   fi
 }
-# mutate NAME FROM TO CASE: replace the single line-fragment FROM with TO in a
-# copy of scripts/, prove it landed, and run CASE against the copy.
+# mutate NAME FROM TO CASE [FILE]: replace the single line-fragment FROM with TO
+# in FILE (default osv-remediate.sh) in a copy of scripts/, prove it landed,
+# and run CASE against the copy.
 mutate() {
-  local m=$TMP/mut-$1 before after
+  local m=$TMP/mut-$1 f=${5:-osv-remediate.sh} before after
   copy_scripts "$m"
-  before=$(grep -cF -- "$2" "$m/osv-remediate.sh")
-  FROM=$2 TO=$3 perl -0pi -e 's/\Q$ENV{FROM}\E/$ENV{TO}/' "$m/osv-remediate.sh"
-  after=$(grep -cF -- "$2" "$m/osv-remediate.sh")
+  before=$(grep -cF -- "$2" "$m/$f")
+  FROM=$2 TO=$3 perl -0pi -e 's/\Q$ENV{FROM}\E/$ENV{TO}/' "$m/$f"
+  after=$(grep -cF -- "$2" "$m/$f")
   if [ "$before" -ne 1 ] || [ "$after" -ne 0 ]; then
     not_ok "mutation ($1) did not land: $before before, $after after"
     mutant_failures=-1
@@ -1692,6 +1786,49 @@ mutation_pnpm_exempt_check() {
   else not_ok "mutation (l) survived: $mutant_failures failures"; fi
 }
 
+# Mutation (m): reading npm view time as a bare object only turns the npm 12
+# array shape into a registry error, and is caught.
+mutation_npm_time_array_shape() {
+  mutate m '(if type == "array" and length == 1 then .[0] else . end) | ' '' soak_clear_date_from_array_shaped_npm_view
+  [ "$mutant_failures" -lt 0 ] && return
+  if [ "$mutant_failures" -gt 0 ] && grep -q 'registry error' "$TMP/gh.bodies"; then
+    ok 'mutation (m): an array-shaped npm view read as a registry error is caught by soak_clear_date_from_array_shaped_npm_view'
+  else not_ok "mutation (m) survived: $mutant_failures failures"; fi
+}
+
+# Mutation (n): without the carriage-return guard a key hidden behind a comment
+# slips past the parser and a PR opens, and is caught.
+mutation_npmrc_carriage_return() {
+  mutate n 'raise Unreadable, ".npmrc contains a carriage return; refusing to parse" if text.include?("\r")' 'nil' \
+    pnpm_npmrc_carriage_return_refused osv_pnpm_release_age.rb
+  [ "$mutant_failures" -lt 0 ] && return
+  if [ "$mutant_failures" -gt 0 ]; then
+    ok 'mutation (n): an .npmrc with a carriage return read anyway is caught by pnpm_npmrc_carriage_return_refused'
+  else not_ok 'mutation (n) survived'; fi
+}
+
+# Mutation (o): without the section guard a section header is read past, and
+# is caught.
+mutation_npmrc_section() {
+  mutate o 'if NPMRC_SECTION.match?(line) || line.lstrip.start_with?("[")' 'if false' \
+    pnpm_npmrc_section_refused osv_pnpm_release_age.rb
+  [ "$mutant_failures" -lt 0 ] && return
+  if [ "$mutant_failures" -gt 0 ]; then
+    ok 'mutation (o): an .npmrc section header read past is caught by pnpm_npmrc_section_refused'
+  else not_ok 'mutation (o) survived'; fi
+}
+
+# Mutation (p): without the non-ASCII guard a line ini trims differently is
+# read past, and is caught.
+mutation_npmrc_non_ascii() {
+  mutate p 'raise Unreadable, ".npmrc contains non-ASCII characters; refusing to parse" unless bytes.ascii_only?' 'nil' \
+    pnpm_npmrc_non_ascii_refused osv_pnpm_release_age.rb
+  [ "$mutant_failures" -lt 0 ] && return
+  if [ "$mutant_failures" -gt 0 ]; then
+    ok 'mutation (p): an .npmrc with non-ASCII bytes read anyway is caught by pnpm_npmrc_non_ascii_refused'
+  else not_ok 'mutation (p) survived'; fi
+}
+
 CASES="
 classify_fixable
 classify_takes_highest_fix_per_package
@@ -1722,6 +1859,8 @@ fixable_opens_one_pr_and_arms_automerge
 unfixable_files_issue_no_pr
 soak_files_issue_with_clear_date
 outside_range_files_issue
+soak_clear_date_from_array_shaped_npm_view
+npm_view_time_bad_shape_is_registry_error
 manifest_touch_errors
 lockfile_churn_errors
 scan_uses_repo_config
@@ -1761,6 +1900,9 @@ pnpm_release_age_accepted
 pnpm_release_age_quoted_refused
 pnpm_npmrc_unreadable_refused
 pnpm_npmrc_plain_accepted
+pnpm_npmrc_carriage_return_refused
+pnpm_npmrc_section_refused
+pnpm_npmrc_non_ascii_refused
 pnpm_nested_lockfile_reads_its_own_workspace
 pnpm_exempt_package_change_errors
 pnpm_exemption_on_unrelated_package_ok
@@ -1776,6 +1918,10 @@ mutation_discover_mode_check
 mutation_remediate_regular_file
 mutation_pnpm_soak_check
 mutation_pnpm_exempt_check
+mutation_npm_time_array_shape
+mutation_npmrc_carriage_return
+mutation_npmrc_section
+mutation_npmrc_non_ascii
 "
 
 for c in $CASES; do "$c"; done

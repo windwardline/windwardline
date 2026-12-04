@@ -65,5 +65,39 @@ else
   not_ok 'an empty lockfiles.jq still passed'
 fi
 
+# 5. This repository holds no path the predicate counts. A fixture stored under
+# a lockfile name puts the standards home into the fleet population, and the
+# sweeper then fails discover on a repository with no package.json (run
+# 47247874233). Fixtures carry a .fixture suffix instead. The listing must be
+# non-empty, so a git failure can never read as zero matches.
+if git -C "$ROOT" ls-files -z >"$TMP/tracked" 2>"$TMP/err" && [ -s "$TMP/tracked" ]; then
+  got=$(jq -L "$LIB" -R -s -c \
+    'include "lockfile-path"; split("\u0000") | map(select(length > 0 and is_lockfile))' <"$TMP/tracked" 2>"$TMP/err")
+  if [ "$got" = '[]' ]; then
+    ok 'no tracked path in this repository is a lockfile'
+  else
+    not_ok "tracked paths the fleet would scan as lockfiles: ${got:-<jq failed: $(head -c 200 "$TMP/err")>}"
+  fi
+else
+  not_ok "could not list tracked files: $(head -c 200 "$TMP/err")"
+fi
+
+# 6. Nor any path the checker's dependency-manifest premise counts: a tracked
+# fixture package.json reported alert-premise-stale here. The pattern is read
+# from the checker itself, so the two cannot drift apart.
+manifest_re=$(grep -F 'test("(^|/)(package\\.json|' "$ROOT/scripts/fleet-conformance.sh" | sed -E 's/.*test\(("[^"]*")\).*/\1/') || manifest_re=""
+if [ "$(printf '%s\n' "$manifest_re" | grep -c .)" -ne 1 ]; then
+  not_ok "could not read exactly one manifest pattern from fleet-conformance.sh (got: ${manifest_re:-none})"
+elif got=$(jq -R -s -c --argjson re "$manifest_re" \
+    'split("\u0000") | map(select(length > 0 and test($re)))' <"$TMP/tracked" 2>"$TMP/err"); then
+  if [ "$got" = '[]' ]; then
+    ok 'no tracked path in this repository is a dependency manifest'
+  else
+    not_ok "tracked paths the checker would read as dependency manifests: $got"
+  fi
+else
+  not_ok "manifest scan failed: $(head -c 200 "$TMP/err")"
+fi
+
 echo "lockfiles-jq: $passes passed, $failures failed"
-[ "$failures" -eq 0 ] && [ "$passes" -eq 4 ]
+[ "$failures" -eq 0 ] && [ "$passes" -eq 6 ]
