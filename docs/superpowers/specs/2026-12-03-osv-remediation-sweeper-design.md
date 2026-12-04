@@ -110,8 +110,10 @@ auto-merge lane order, not whether its dependencies are fixed.
    - npm: `npm update <pkgs> --package-lock-only --ignore-scripts
      --before=<run time minus 7 days>`
    - pnpm: `pnpm update -r <pkgs> --lockfile-only`, which applies the repo's
-     own `minimumReleaseAge` (7 days) and exemptions. The sweeper never adds
-     an exemption.
+     own `minimumReleaseAge` and exemptions. The sweeper reads the setting
+     that governs each lockfile first and errors unless it is a plain integer
+     of at least 10080. A change to an exempt package errors for a person.
+     The sweeper never adds an exemption.
 
    Why: the PR merges unattended, and a fresh release is the supply-chain
    window that every other unattended merge in the fleet already waits out
