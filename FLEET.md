@@ -186,8 +186,11 @@ enforces it now:
   `minimumReleaseAge`, which must be at least 10080 or the leg errors. A change
   to a soak-exempt package goes to a person. Resolution is pinned to
   registry.npmjs.org. Each leg's App token is scoped to its own repo and to
-  contents, pull requests and issues. The App has held Issues: Read and write
-  since 2026-12-03. No repo-controlled code runs with the token in its
+  contents, pull requests and issues, plus read on Dependabot alerts for the
+  alert column of each PR. The App has held Issues: Read and write since
+  2026-12-03 and Dependabot alerts: Read since 2026-12-04; a token that asks
+  for a permission the App lacks fails to mint, so a lost grant turns the run
+  red and the checker reports `sweeper:stale-run`. No repo-controlled code runs with the token in its
   environment. The sweeper acts only on pull requests and issues its own bot
   login opened. It arms auto-merge only on a head it verified, against the
   default branch, and the repo's CI and ruleset decide the merge. To stop a
