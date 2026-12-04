@@ -1292,7 +1292,7 @@ pnpm_short_release_age_errors() {
   OSV_MARKER='7.0.6'
   pnpm_settings 'minimumReleaseAge: 7d' -
   remediate "$PATHFINDER"
-  pnpm_age_refused 'non-integer release age' '"7d"'
+  pnpm_age_refused 'non-integer release age' 7d
   reset_case pnpm
   OSV_MARKER='7.0.6'
   pnpm_settings - 'minimum-release-age=60'
@@ -1304,6 +1304,122 @@ pnpm_short_release_age_errors() {
   pnpm_settings 'minimumReleaseAge: 1440' 'minimum-release-age=20160'
   remediate "$PATHFINDER"
   pnpm_age_refused 'workspace value wins over .npmrc' 1440
+}
+
+# Only a plain decimal scalar is an age. Each other shape YAML can give the
+# digits 10080 (or more) is refused, never coerced.
+pnpm_release_age_quoted_refused() {
+  local yaml want
+  while IFS='|' read -r yaml want; do
+    reset_case pnpm
+    OSV_MARKER='7.0.6'
+    pnpm_settings "$yaml" -
+    remediate "$PATHFINDER"
+    pnpm_age_refused "release age written as $yaml" "$want"
+  done <<'EOF'
+minimumReleaseAge: '10080'|"10080"
+minimumReleaseAge: "20160"|"20160"
+minimumReleaseAge: 010080|010080
+minimumReleaseAge: 10080.0|10080.0
+minimumReleaseAge: 1.008e4|1.008e4
+minimumReleaseAge: 168:00:00|168:00:00
+minimumReleaseAge: !!int 10080|tag:yaml.org,2002:int "10080"
+minimumReleaseAge: &a 10080|&a "10080"
+EOF
+  reset_case pnpm
+  OSV_MARKER='7.0.6'
+  pnpm_settings $'age: &a 10080\nminimumReleaseAge: *a' -
+  remediate "$PATHFINDER"
+  pnpm_age_refused 'release age given by an alias' '*a'
+  reset_case pnpm
+  OSV_MARKER='7.0.6'
+  pnpm_settings $'base: &b\n  minimumReleaseAge: 10080\n<<: *b' -
+  remediate "$PATHFINDER"
+  check 'release age through a merge key: exit 1' "$rc" 1
+  action 'release age through a merge key: refused' \
+    'error: could not read pnpm minimumReleaseAge: pnpm-workspace.yaml uses a merge key or a non-scalar key'
+  lacks 'release age through a merge key: no update ran' "$TMP/tool.log" '^pnpm update'
+  reset_case pnpm
+  OSV_MARKER='7.0.6'
+  pnpm_settings - 'minimum-release-age="10080"'
+  remediate "$PATHFINDER"
+  pnpm_age_refused '.npmrc release age in quotes' '"10080"'
+}
+
+# A lockfile in a subdirectory is governed by the nearest pnpm-workspace.yaml
+# at or above it, not the repository root's.
+pnpm_nested_lockfile_reads_its_own_workspace() {
+  local nested='{"repo":"pathfinder","default_branch":"main","lockfiles":["apps/web/pnpm-lock.yaml"],"node_major":"24","package_manager":"pnpm@10.34.5"}'
+  reset_case pnpm
+  OSV_MARKER='7.0.6'
+  mkdir -p "$TMP/src-pathfinder/apps/web"
+  git -C "$TMP/src-pathfinder" mv pnpm-lock.yaml apps/web/pnpm-lock.yaml
+  printf 'minimumReleaseAge: 1440\n' >"$TMP/src-pathfinder/apps/web/pnpm-workspace.yaml"
+  commit_remote pathfinder
+  remediate "$nested"
+  pnpm_age_refused 'nested workspace of one day, root of seven' 1440
+  reset_case pnpm
+  OSV_MARKER='7.0.6'
+  PNPM_AFTER=$RFIX/pnpm-lock-after.yaml
+  mkdir -p "$TMP/src-pathfinder/apps/web"
+  git -C "$TMP/src-pathfinder" mv pnpm-lock.yaml apps/web/pnpm-lock.yaml
+  printf 'minimumReleaseAge: 1440\n' >"$TMP/src-pathfinder/pnpm-workspace.yaml"
+  printf 'minimumReleaseAge: 20160\n' >"$TMP/src-pathfinder/apps/web/pnpm-workspace.yaml"
+  commit_remote pathfinder
+  respond files-nested '[{"filename":"apps/web/pnpm-lock.yaml"}]'
+  route GET 'repos/windwardline/pathfinder/pulls/*/files*' 200 files-nested
+  remediate "$nested"
+  action 'nested workspace of fourteen days, root of one: a PR' 'pr #90'
+  has 'nested workspace: the body states the nested value' "$TMP/gh.bodies" 'minimumReleaseAge` of 20160 minutes'
+  reset_case pnpm
+  OSV_MARKER='7.0.6'
+  mkdir -p "$TMP/src-pathfinder/apps/web"
+  git -C "$TMP/src-pathfinder" mv pnpm-lock.yaml apps/web/pnpm-lock.yaml
+  printf 'minimumReleaseAge: 10080\n' >"$TMP/src-pathfinder/apps/web/pnpm-workspace.yaml"
+  printf 'minimum-release-age-exclude[]=cross-spawn\n' >"$TMP/src-pathfinder/.npmrc"
+  printf 'registry=https://registry.npmjs.org/\n' >"$TMP/src-pathfinder/apps/web/.npmrc"
+  commit_remote pathfinder
+  PNPM_AFTER=$RFIX/pnpm-lock-after.yaml
+  route GET 'repos/windwardline/pathfinder/pulls/*/files*' 200 files-nested
+  remediate "$nested"
+  action 'nested workspace: .npmrc read from its own root, not the repo root' 'pr #90'
+}
+
+# pnpm_exempt EXCLUDE_YAML NPMRC: pathfinder with the default 10080 soak, these
+# exemptions, and an update that moves cross-spawn.
+pnpm_exempt() {
+  reset_case pnpm
+  OSV_MARKER='7.0.6'
+  PNPM_AFTER=$RFIX/pnpm-lock-after.yaml
+  pnpm_settings "$(printf 'minimumReleaseAge: 10080\n%s' "$1")" "$2"
+}
+
+pnpm_exempt_package_change_errors() {
+  local yaml label
+  for yaml in $'minimumReleaseAgeExclude:\n  - cross-spawn' $'minimumReleaseAgeExclude:\n  - cross-*' \
+    $'minimumReleaseAgeExclude:\n  - cross-spawn@7.1.0' $'minimumReleaseAgeExclude:\n  - c?oss-spawn'; do
+    label=${yaml//$'\n'/ }
+    pnpm_exempt "$yaml" -
+    remediate "$PATHFINDER"
+    check "exempt ($label): exit 1" "$rc" 1
+    action "exempt ($label): error" 'error: cross-spawn is exempt from the 7-day soak; merge needs a person'
+    lacks "exempt ($label): no PR opened" "$TMP/gh.log" '^api POST repos/windwardline/pathfinder/pulls$'
+    check "exempt ($label): nothing pushed" "$(remote_branches pathfinder)" 'main throwaway '
+  done
+  pnpm_exempt '' 'minimum-release-age-exclude[]=cross-spawn'
+  remediate "$PATHFINDER"
+  action 'exempt in .npmrc: error' 'error: cross-spawn is exempt from the 7-day soak; merge needs a person'
+  pnpm_exempt $'minimumReleaseAgeExclude: cross-spawn' -
+  remediate "$PATHFINDER"
+  action 'exclude that is not a list: refused' \
+    'error: could not read pnpm minimumReleaseAge: minimumReleaseAgeExclude is not a list of package names'
+}
+
+pnpm_exemption_on_unrelated_package_ok() {
+  pnpm_exempt $'minimumReleaseAgeExclude:\n  - webpack\n  - \'@acme/*\'\n  - cross-spawnx' 'minimum-release-age-exclude[]=react'
+  remediate "$PATHFINDER"
+  check 'unrelated exemptions: exit 0' "$rc" 0
+  action 'unrelated exemptions: a PR' 'pr #90'
 }
 
 pnpm_release_age_accepted() {
@@ -1512,6 +1628,17 @@ mutation_pnpm_soak_check() {
   else not_ok "mutation (k) survived: $mutant_failures failures"; fi
 }
 
+# Mutation (l): without the exemption check a change to an exempt package
+# opens a PR, and is caught.
+# shellcheck disable=SC2016 # the fragment is script text, not an expansion
+mutation_pnpm_exempt_check() {
+  mutate l '[ -z "$hits" ] || fail "${hits//$'"'"'\n'"'"'/, } is exempt from the 7-day soak; merge needs a person"' ':' pnpm_exempt_package_change_errors
+  [ "$mutant_failures" -lt 0 ] && return
+  if [ "$mutant_failures" -gt 0 ] && grep -q "): no PR opened: found" "$TMP/mutant.out"; then
+    ok 'mutation (l): an exempt package riding a PR is caught by pnpm_exempt_package_change_errors'
+  else not_ok "mutation (l) survived: $mutant_failures failures"; fi
+}
+
 CASES="
 classify_fixable
 classify_takes_highest_fix_per_package
@@ -1578,6 +1705,10 @@ remediate_rejects_symlinked_lockfile
 pnpm_without_release_age_errors
 pnpm_short_release_age_errors
 pnpm_release_age_accepted
+pnpm_release_age_quoted_refused
+pnpm_nested_lockfile_reads_its_own_workspace
+pnpm_exempt_package_change_errors
+pnpm_exemption_on_unrelated_package_ok
 mutation_lockfile_only_check
 mutation_empty_population
 mutation_tooling_token
@@ -1589,6 +1720,7 @@ mutation_fresh_head_pin
 mutation_discover_mode_check
 mutation_remediate_regular_file
 mutation_pnpm_soak_check
+mutation_pnpm_exempt_check
 "
 
 for c in $CASES; do "$c"; done

@@ -456,7 +456,7 @@ pr_body() {
     alerts=$(jq -c --arg p "$pkg" --arg t "$text" '. + {($p): $t}' <<<"$alerts")
   done
   body=$(jq -r --slurpfile B "$work/before.json" --slurpfile A "$work/after.json" --argjson alerts "$alerts" \
-    --arg kind "$kind" --arg before "$before_iso" --arg age "$release_age" --argjson nlocks "${#locks[@]}" '
+    --arg kind "$kind" --arg before "$before_iso" --arg age "$ages" --argjson nlocks "${#locks[@]}" '
     def vers($scan; $pkg; $locks):
       [$scan.results[] | select(.source.path as $s | $locks | index($s)) | .packages[]?
        | select(.package.name == $pkg) | .package.version] | unique;
@@ -556,14 +556,24 @@ remediate() {
     [ "$real" = "$root/$p" ] || fail "$p resolves through a symlink"
   done
   # pnpm resolves under the repository's own minimumReleaseAge, and the PR
-  # merges unattended, so that setting must hold the 7-day soak. Checked
-  # before the scan, so a repo without it errors every day, clean or not.
+  # merges unattended, so the setting that governs each lockfile must hold the
+  # 7-day soak. pnpm 10 takes no command-line override of it, so it is read
+  # and refused rather than overridden. Checked before the scan, so a repo
+  # without it errors every day, clean or not.
+  local -A exempt_of=()
+  local settings ages=''
   if [ "$kind" = pnpm ]; then
-    release_age=$(untrusted ruby "$RELEASE_AGE_HELPER" "$clone" 2>"$work/age.err") ||
-      fail "could not read pnpm minimumReleaseAge: $(cat "$work/age.err")"
-    if ! [[ $release_age =~ ^[0-9]{1,9}$ ]] || [ "$release_age" -lt $((SOAK / 60)) ]; then
-      fail "pnpm minimumReleaseAge $release_age is below the 7-day soak"
-    fi
+    for p in "${locks[@]}"; do
+      settings=$(untrusted ruby "$RELEASE_AGE_HELPER" settings "$clone" "$(dirname "$p")" 2>"$work/age.err") ||
+        fail "could not read pnpm minimumReleaseAge: $(cat "$work/age.err")"
+      release_age=$(jq -er '.age | strings' <<<"$settings") || fail "could not read pnpm minimumReleaseAge for $p"
+      if [ "$(jq -r '.age_ok' <<<"$settings")" != true ] || ! [[ $release_age =~ ^[0-9]{1,9}$ ]] ||
+        [ "$release_age" -lt $((SOAK / 60)) ]; then
+        fail "pnpm minimumReleaseAge $release_age is below the 7-day soak"
+      fi
+      exempt_of[$p]=$(jq -ec '.exclude | arrays' <<<"$settings") || fail "could not read the soak exemptions for $p"
+      case ", $ages, " in *", $release_age, "*) ;; *) ages+=${ages:+, }$release_age ;; esac
+    done
   fi
 
   # 3. Scan.
@@ -630,7 +640,7 @@ remediate() {
   done
 
   # Only the scanned lockfiles may change, and only in the named packages.
-  local status line path stray='' is_lock
+  local status line path stray='' is_lock hits
   local -a changed=()
   status=$(git -C "$clone" status --porcelain=v1 --untracked-files=all) || fail "git status failed"
   while IFS= read -r line; do
@@ -646,6 +656,13 @@ remediate() {
     ruby "$DIFF_HELPER" --kind "$kind" --before "$work/lock.before" --after "$clone/$p" \
       --allow "$(jq -r --arg p "$p" '[.fixable[] | select(.lockfiles | index($p)) | .package] | unique | join(",")' "$work/findings.json")" \
       2>"$work/diff.err" || fail "lockfile diff of $p: $(cat "$work/diff.err")"
+    # A package the repo exempts from the soak resolves at any age. That stays
+    # a human decision, so a change to one never rides an unattended merge.
+    if [ "$kind" = pnpm ] && [ "${exempt_of[$p]}" != '[]' ]; then
+      hits=$(untrusted ruby "$RELEASE_AGE_HELPER" exempt "$work/lock.before" "$clone/$p" "${exempt_of[$p]}" 2>"$work/age.err") ||
+        fail "could not check soak exemptions in $p: $(cat "$work/age.err")"
+      [ -z "$hits" ] || fail "${hits//$'\n'/, } is exempt from the 7-day soak; merge needs a person"
+    fi
   done
 
   # 7. Re-scan. Anything left goes to the issue with its reason.
