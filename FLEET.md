@@ -1203,7 +1203,9 @@ drift, reported per repo and named for what it is.
    now carries a dependency manifest that requires vulnerability alerts.
 
    It checks the OSV remediation sweeper, which shares the checker's lockfile
-   recognition in `scripts/lib/lockfiles.jq`. It reports
+   recognition in `scripts/lib/lockfiles.jq`. Test fixtures here carry a
+   `.fixture` suffix, because a tracked path that matches puts this repo in
+   both populations; `tests/lockfiles-jq-test.sh` fails on any match. It reports
    `sweeper:missing-workflow`, `sweeper:no-daily-cron`, `sweeper:no-runs`, and
    `sweeper:stale-run` when the latest scheduled run was not a success or is
    older than 48 hours. It reports `sweeper:osv-version-mismatch:<repo>` when

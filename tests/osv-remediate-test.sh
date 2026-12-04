@@ -542,10 +542,10 @@ make_remote() {
   mkdir -p "$src" "$bare"
   if [ "$2" = pnpm ]; then
     cp "$RFIX/pnpm-package.json" "$src/package.json"
-    cp "$RFIX/pnpm-lock.yaml" "$src/pnpm-lock.yaml"
+    cp "$RFIX/pnpm-lock.yaml.fixture" "$src/pnpm-lock.yaml"
     cp "$RFIX/pnpm-workspace.yaml" "$src/pnpm-workspace.yaml"
   else
-    cp "$RFIX/package.json" "$src/package.json"
+    cp "$RFIX/package.json.fixture" "$src/package.json"
     cp "$RFIX/lock-before.json" "$src/package-lock.json"
   fi
   tgit -C "$src" init -q

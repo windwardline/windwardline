@@ -65,5 +65,22 @@ else
   not_ok 'an empty lockfiles.jq still passed'
 fi
 
+# 5. This repository holds no path the predicate counts. A fixture stored under
+# a lockfile name puts the standards home into the fleet population, and the
+# sweeper then fails discover on a repository with no package.json (run
+# 47247874233). Fixtures carry a .fixture suffix instead. The listing must be
+# non-empty, so a git failure can never read as zero matches.
+if git -C "$ROOT" ls-files -z >"$TMP/tracked" 2>"$TMP/err" && [ -s "$TMP/tracked" ]; then
+  got=$(jq -L "$LIB" -R -s -c \
+    'include "lockfile-path"; split("\u0000") | map(select(length > 0 and is_lockfile))' <"$TMP/tracked" 2>"$TMP/err")
+  if [ "$got" = '[]' ]; then
+    ok 'no tracked path in this repository is a lockfile'
+  else
+    not_ok "tracked paths the fleet would scan as lockfiles: ${got:-<jq failed: $(head -c 200 "$TMP/err")>}"
+  fi
+else
+  not_ok "could not list tracked files: $(head -c 200 "$TMP/err")"
+fi
+
 echo "lockfiles-jq: $passes passed, $failures failed"
-[ "$failures" -eq 0 ] && [ "$passes" -eq 4 ]
+[ "$failures" -eq 0 ] && [ "$passes" -eq 5 ]
