@@ -77,10 +77,18 @@ discover() {
     lockfiles=$(printf '%s' "$tree" | jq -L "$LIB" -c -f "$LIB/lockfiles.jq")
     [ "$(printf '%s' "$lockfiles" | jq length)" -gt 0 ] || continue
 
+    local mode
     while IFS= read -r path; do
       case ${path##*/} in
         package-lock.json | pnpm-lock.yaml) ;;
         *) die "$name: unsupported lockfile $path" ;;
+      esac
+      # The trees API lists a symlink as a blob of mode 120000. A lockfile
+      # that is a link would let a scan read, and an update write, its target.
+      mode=$(printf '%s' "$tree" | jq -r --arg p "$path" 'first(.tree[] | select(.path == $p) | .mode) // "none"')
+      case $mode in
+        100644 | 100755) ;;
+        *) die "error: $name: $path is not a regular file (mode $mode)" ;;
       esac
     done < <(printf '%s' "$lockfiles" | jq -r '.[]')
 
@@ -536,6 +544,15 @@ remediate() {
   local gitcfg
   gitcfg=$(cat "$clone/.git/config") || fail "could not read the clone's git config"
   case $gitcfg in *"$GH_TOKEN"* | *"$auth"*) fail "the clone's git config holds the token" ;; esac
+  # Every lockfile must be a regular file reached without a symlink, or the
+  # scan reads and the update writes outside the clone.
+  local root real
+  root=$(realpath "$clone") || fail "could not resolve the clone"
+  for p in "${locks[@]}"; do
+    if ! { [ -f "$clone/$p" ] && [ ! -L "$clone/$p" ]; }; then fail "$p is not a regular file"; fi
+    real=$(realpath "$clone/$p") || fail "could not resolve $p"
+    [ "$real" = "$root/$p" ] || fail "$p resolves through a symlink"
+  done
 
   # 3. Scan.
   scan "$work/before.json"

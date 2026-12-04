@@ -3,14 +3,17 @@
   "truncated": false,
   "tree": [
     {
+      "mode": "040000",
       "type": "tree",
       "path": "src"
     },
     {
+      "mode": "100644",
       "type": "blob",
       "path": "README.md"
     },
     {
+      "mode": "100644",
       "type": "blob",
       "path": "FLEET.md"
     }

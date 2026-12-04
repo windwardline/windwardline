@@ -224,16 +224,33 @@ truncated_tree_fails() {
 
 unsupported_lockfile_errors() {
   fresh_fix
-  jq '.tree += [{"type":"blob","path":"yarn.lock"}]' "$DFIX/tree-craft.json" >"$TMP/fx/tree-craft.json"
+  jq '.tree += [{"mode":"100644","type":"blob","path":"yarn.lock"}]' "$DFIX/tree-craft.json" >"$TMP/fx/tree-craft.json"
   discover
   check_fail 'unsupported lockfile: yarn.lock names the repo' "$rc" 1 "$err" 'craft: unsupported lockfile yarn.lock'
 }
 
 mixed_lockfile_types_error() {
   fresh_fix
-  jq '.tree += [{"type":"blob","path":"pnpm-lock.yaml"}]' "$DFIX/tree-craft.json" >"$TMP/fx/tree-craft.json"
+  jq '.tree += [{"mode":"100644","type":"blob","path":"pnpm-lock.yaml"}]' "$DFIX/tree-craft.json" >"$TMP/fx/tree-craft.json"
   discover
   check_fail 'mixed lockfile types' "$rc" 1 "$err" 'craft: mixed lockfile types'
+}
+
+discover_rejects_symlinked_lockfile() {
+  fresh_fix
+  jq '(.tree[] | select(.path == "package-lock.json") | .mode) = "120000"' "$DFIX/tree-craft.json" >"$TMP/fx/tree-craft.json"
+  discover
+  check_fail 'symlinked lockfile: discover refuses it by mode' "$rc" 1 "$err" \
+    'error: craft: package-lock.json is not a regular file (mode 120000)'
+  check 'symlinked lockfile: no partial output' "$out" ''
+  fresh_fix
+  jq '(.tree[] | select(.path == "package-lock.json") | .mode) = "100755"' "$DFIX/tree-craft.json" >"$TMP/fx/tree-craft.json"
+  discover
+  check 'executable lockfile (100755) is a regular file' "$rc" 0
+  fresh_fix
+  jq '(.tree[] | select(.path == "package-lock.json")) |= del(.mode)' "$DFIX/tree-craft.json" >"$TMP/fx/tree-craft.json"
+  discover
+  check_fail 'lockfile with no mode: refused' "$rc" 1 "$err" 'error: craft: package-lock.json is not a regular file (mode none)'
 }
 
 discover_single_repo() {
@@ -1176,6 +1193,39 @@ rearm_refused_when_head_moved() {
   lacks 'head moved on a new PR: no merge call' "$TMP/gh.log" '^pr merge'
 }
 
+# commit_remote NAME: commit the working tree of $TMP/src-NAME and push main.
+commit_remote() {
+  tgit -C "$TMP/src-$1" add -A
+  tgit -C "$TMP/src-$1" commit -q --allow-empty -m change
+  tgit -C "$TMP/src-$1" push -q "$TMP/remotes/$1.git" main
+}
+
+# The clone's lockfile is a symlink, or sits under a symlinked directory, so a
+# scan or update would read or write outside the clone. Nothing runs on it.
+remediate_rejects_symlinked_lockfile() {
+  reset_case
+  cp "$RFIX/lock-before.json" "$TMP/outside-lock.json"
+  rm "$TMP/src-craft/package-lock.json"
+  ln -s "$TMP/outside-lock.json" "$TMP/src-craft/package-lock.json"
+  commit_remote craft
+  remediate "$CRAFT"
+  check 'symlinked lockfile: exit 1' "$rc" 1
+  action 'symlinked lockfile: error' 'error: package-lock.json is not a regular file'
+  lacks 'symlinked lockfile: never scanned' "$TMP/tool.log" '^(osv-scanner|npm update)'
+  lacks 'symlinked lockfile: nothing written' "$TMP/gh.log" "$WRITES"
+  check 'symlinked lockfile: the target is untouched' "$(cmp -s "$RFIX/lock-before.json" "$TMP/outside-lock.json" && echo same)" same
+  reset_case
+  mkdir -p "$TMP/outside-dir"
+  cp "$RFIX/lock-before.json" "$TMP/outside-dir/package-lock.json"
+  mkdir -p "$TMP/src-craft/apps"
+  ln -s "$TMP/outside-dir" "$TMP/src-craft/apps/web"
+  commit_remote craft
+  remediate '{"repo":"craft","default_branch":"main","lockfiles":["apps/web/package-lock.json"],"node_major":"24","package_manager":"npm"}'
+  check 'lockfile under a symlinked directory: exit 1' "$rc" 1
+  action 'lockfile under a symlinked directory: error' 'error: apps/web/package-lock.json resolves through a symlink'
+  lacks 'lockfile under a symlinked directory: never scanned' "$TMP/tool.log" '^(osv-scanner|npm update)'
+}
+
 # run_mutant CASE SCRIPT: run CASE against SCRIPT with its output hidden and
 # its results kept out of the totals; sets mutant_failures.
 run_mutant() {
@@ -1321,6 +1371,39 @@ mutation_fresh_head_pin() {
   else not_ok "mutation (h) survived: $mutant_failures failures"; fi
 }
 
+# Mutation (i): discover without the mode check lists a symlinked lockfile.
+# shellcheck disable=SC2016 # the fragment is script text, not an expansion
+mutation_discover_mode_check() {
+  mutate i '*) die "error: $name: $path is not a regular file (mode $mode)" ;;' '*) ;;' discover_rejects_symlinked_lockfile
+  [ "$mutant_failures" -lt 0 ] && return
+  if [ "$mutant_failures" -gt 0 ]; then ok 'mutation (i): a symlinked lockfile listed by discover is caught by discover_rejects_symlinked_lockfile'
+  else not_ok 'mutation (i) survived'; fi
+}
+
+# Mutation (j): remediate without its regular-file guard scans and updates
+# through the symlink, and is caught.
+# shellcheck disable=SC2016 # the fragments are script text, not expansions
+mutation_remediate_regular_file() {
+  local m=$TMP/mut-j f n
+  copy_scripts "$m"
+  local isfile='if ! { [ -f "$clone/$p" ] && [ ! -L "$clone/$p" ]; }; then fail "$p is not a regular file"; fi'
+  local resolved='[ "$real" = "$root/$p" ] || fail "$p resolves through a symlink"'
+  for f in "$isfile" "$resolved"; do
+    n=$(grep -cF -- "$f" "$m/osv-remediate.sh")
+    [ "$n" -eq 1 ] || { not_ok "mutation (j) did not land: $n copies of $f"; return; }
+  done
+  A=$isfile B=$resolved perl -pi -e 's/\Q$ENV{A}\E/:/; s/\Q$ENV{B}\E/:/' "$m/osv-remediate.sh"
+  if [ "$(grep -cF -- 'is not a regular file' "$m/osv-remediate.sh")" -ne 1 ] ||
+    [ "$(grep -cF -- 'resolves through a symlink' "$m/osv-remediate.sh")" -ne 0 ]; then
+    not_ok 'mutation (j) did not land'
+    return
+  fi
+  run_mutant remediate_rejects_symlinked_lockfile "$m/osv-remediate.sh"
+  if [ "$mutant_failures" -gt 0 ] && grep -q '^npm update' "$TMP/tool.log"; then
+    ok 'mutation (j): updating through a symlinked lockfile is caught by remediate_rejects_symlinked_lockfile'
+  else not_ok "mutation (j) survived: $mutant_failures failures"; fi
+}
+
 CASES="
 classify_fixable
 classify_takes_highest_fix_per_package
@@ -1338,6 +1421,7 @@ empty_population_fails
 truncated_tree_fails
 unsupported_lockfile_errors
 mixed_lockfile_types_error
+discover_rejects_symlinked_lockfile
 discover_single_repo
 pnpm_needs_package_manager
 discover_rejects_bad_package_manager
@@ -1382,6 +1466,7 @@ label_add_failure_pr_still_found_next_run
 other_bot_pr_untouched
 rearm_refused_when_pr_has_extra_file
 rearm_refused_when_head_moved
+remediate_rejects_symlinked_lockfile
 mutation_lockfile_only_check
 mutation_empty_population
 mutation_tooling_token
@@ -1390,6 +1475,8 @@ mutation_zero_packages
 mutation_unscoped_header
 mutation_files_check
 mutation_fresh_head_pin
+mutation_discover_mode_check
+mutation_remediate_regular_file
 "
 
 for c in $CASES; do "$c"; done

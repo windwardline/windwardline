@@ -3,14 +3,17 @@
   "truncated": false,
   "tree": [
     {
+      "mode": "040000",
       "type": "tree",
       "path": "src"
     },
     {
+      "mode": "100644",
       "type": "blob",
       "path": "package-lock.json"
     },
     {
+      "mode": "100644",
       "type": "blob",
       "path": "package.json"
     }
