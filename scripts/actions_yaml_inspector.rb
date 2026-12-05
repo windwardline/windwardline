@@ -82,6 +82,16 @@ module ActionsYamlInspector
   end
 
   def pull_request_trigger?(parsed)
+    trigger_names(parsed).any? { |name| %w[pull_request pull_request_target].include?(name) }
+  end
+
+  # GitHub blocks pull_request_target on public repositories by default from
+  # 2026-12-02, so a fleet workflow that declares it fails at startup.
+  def pull_request_target_trigger?(parsed)
+    trigger_names(parsed).include?("pull_request_target")
+  end
+
+  def trigger_names(parsed)
     events = parsed.root["on"]
     names = case events
             when String then [events]
@@ -94,7 +104,7 @@ module ActionsYamlInspector
       raise ParseError, "top-level on sequence contained a non-scalar event"
     end
 
-    names.any? { |name| %w[pull_request pull_request_target].include?(name) }
+    names
   end
 
   def uses_entries(parsed)

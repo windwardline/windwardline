@@ -85,6 +85,17 @@ class OsvLockfileDiffTest < Minitest::Test
            "  cross-spawn@7.1.0:\n    dependencies:\n      path-key: 3.1.1\n      which: 2.0.2\n  which@2.0.2: {}")
   end
 
+  # A transitive named package: path-key is reached only through cross-spawn,
+  # so its bump also rewrites the edge in cross-spawn's snapshot. The shape of
+  # pathfinder's minimatch run on 2026-12-05, refused through typescript-estree.
+  def pnpm_transitive_after
+    PNPM_BEFORE
+      .sub("  path-key@3.1.1:\n    resolution: {integrity: sha512-b}",
+           "  path-key@3.1.2:\n    resolution: {integrity: sha512-f}")
+      .sub("      path-key: 3.1.1\n  path-key@3.1.1: {}",
+           "      path-key: 3.1.2\n  path-key@3.1.2: {}")
+  end
+
   def write(name, content)
     path = File.join(@dir, name)
     File.write(path, content.is_a?(String) ? content : "#{JSON.pretty_generate(content)}\n")
@@ -153,6 +164,20 @@ class OsvLockfileDiffTest < Minitest::Test
     assert_passes run_diff("pnpm", PNPM_BEFORE, pnpm_after, "cross-spawn")
   end
 
+  def test_pnpm_transitive_bump_rewriting_its_parent_edge_passes
+    assert_passes run_diff("pnpm", PNPM_BEFORE, pnpm_transitive_after, "path-key")
+  end
+
+  def test_pnpm_parent_edge_to_an_unnamed_package_fails
+    after = pnpm_transitive_after.sub("      path-key: 3.1.2\n", "      path-key: 3.1.2\n      ms: 2.1.3\n")
+    assert_offends run_diff("pnpm", PNPM_BEFORE, after, "path-key"), "snapshots/cross-spawn@7.0.6"
+  end
+
+  def test_pnpm_parent_change_outside_its_edges_fails
+    after = pnpm_transitive_after.sub("  cross-spawn@7.0.6:\n    dependencies:", "  cross-spawn@7.0.6:\n    optional: true\n    dependencies:")
+    assert_offends run_diff("pnpm", PNPM_BEFORE, after, "path-key"), "snapshots/cross-spawn@7.0.6"
+  end
+
   def test_pnpm_unrelated_packages_and_snapshots_changes_fail
     after = pnpm_after.sub("ms@2.1.3:\n    resolution: {integrity: sha512-c}", "ms@2.1.4:\n    resolution: {integrity: sha512-g}")
                       .sub("  ms@2.1.3: {}", "  ms@2.1.4: {}")
@@ -217,6 +242,19 @@ class OsvLockfileDiffTest < Minitest::Test
     File.write(mutant, source.sub(REGISTRY_CHECK, "true"))
     assert_equal 0, File.read(mutant).scan(REGISTRY_CHECK).length, "mutation did not land"
     assert_passes run_diff("npm", NPM_BEFORE, npm_from(EVIL), "cross-spawn", mutant)
+  end
+
+  # Mutation: if any changed edge passed, a parent could pick up an edge to a
+  # package nobody named. Confirm the mutation landed before its result counts.
+  EDGE_CHECK = "b[dep] == a[dep] || allow.include?(dep)"
+  def test_mutation_without_edge_name_check_passes_wrongly
+    source = File.read(SCRIPT)
+    assert_equal 1, source.scan(EDGE_CHECK).length, "edge check not found exactly once"
+    mutant = File.join(@dir, "mutant-edge.rb")
+    File.write(mutant, source.sub(EDGE_CHECK, "true"))
+    assert_equal 0, File.read(mutant).scan(EDGE_CHECK).length, "mutation did not land"
+    after = pnpm_transitive_after.sub("      path-key: 3.1.2\n", "      path-key: 3.1.2\n      ms: 2.1.3\n")
+    assert_passes run_diff("pnpm", PNPM_BEFORE, after, "path-key", mutant)
   end
 
   def test_unreadable_input_is_usage_error_not_pass
