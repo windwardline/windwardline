@@ -123,6 +123,26 @@ class ActionsYamlInspectorTest < Minitest::Test
     refute ActionsYamlInspector.pull_request_trigger?(parsed)
   end
 
+def test_pull_request_target_trigger_is_detected_in_every_on_shape
+  assert ActionsYamlInspector.pull_request_target_trigger?(parse("on: pull_request_target\njobs: {}\n"))
+  assert ActionsYamlInspector.pull_request_target_trigger?(parse("on: [push, pull_request_target]\njobs: {}\n"))
+  assert ActionsYamlInspector.pull_request_target_trigger?(parse("on:\n  \"pull_request_target\":\n    types: [closed]\njobs: {}\n"))
+  refute ActionsYamlInspector.pull_request_target_trigger?(parse("on:\n  pull_request:\n  delete:\njobs: {}\n"))
+end
+
+# GitHub blocks pull_request_target on public repositories by default from
+# 2026-12-02. Every fleet repo is public, so a workflow or template here that
+# declares it fails at startup wherever it lands (the Neon reaper,
+# 2026-12-03).
+def test_no_workflow_or_template_here_declares_pull_request_target
+  root = File.expand_path("..", __dir__)
+  files = Dir[File.join(root, ".github/workflows/*.{yml,yaml}")] + Dir[File.join(root, "templates/*.{yml,yaml}")]
+  files.select! { |f| ActionsYamlInspector.parse(File.read(f, encoding: "UTF-8")).root.key?("on") }
+  refute_empty files, "no workflow was examined"
+  offenders = files.select { |f| ActionsYamlInspector.pull_request_target_trigger?(ActionsYamlInspector.parse(File.read(f, encoding: "UTF-8"))) }
+  assert_empty offenders.map { |f| f.delete_prefix("#{root}/") }
+end
+
   def test_uses_entries_decode_quoted_keys_and_ignore_block_scalars
     parsed = parse(<<~'YAML')
       jobs:

@@ -17,17 +17,20 @@ name: Neon branch cleanup
 #                                  looks fine while nothing is being reaped.
 #   both present                -> reap.
 #
-# `pull_request_target`, not `pull_request`, is deliberate. A Dependabot-authored
-# `pull_request` run reads only *Dependabot* secrets, so an Actions NEON_API_KEY
-# would arrive empty and the reap would quietly no-op on a large share of PRs.
-# `pull_request_target` runs in base-repo context and sees Actions secrets for
-# every author. It is safe here because this workflow never checks out or
-# executes pull request code: the head ref reaches the shell only through `env:`,
-# then only via `--data-urlencode` and `jq --arg`.
+# Triggered by `delete` (a branch removed), not by a pull request event. GitHub
+# blocks `pull_request_target` on public repositories by default from
+# 2026-12-02, and this reaper started failing at startup the next day. A plain
+# `pull_request` run authored by Dependabot reads only Dependabot secrets, so
+# the key would arrive empty on a large share of PRs. `delete` runs the
+# default-branch workflow with Actions secrets, fires when a merged PR's branch
+# is deleted (the auto-merge lane passes --delete-branch), never runs pull
+# request code, and cannot be triggered from a fork. The branch name reaches
+# the shell only through `env:`, then only via `--data-urlencode` and
+# `jq --arg`. A branch Dependabot deletes itself runs with Dependabot secrets
+# and is skipped with a notice; the weekly sweep reaps it.
 
 on:
-  pull_request_target:
-    types: [closed]
+  delete:
   schedule:
     - cron: "23 8 * * 1"
   workflow_dispatch:
@@ -37,7 +40,7 @@ permissions:
   pull-requests: read
 
 concurrency:
-  group: neon-cleanup-${{ github.ref }}
+  group: neon-cleanup-${{ github.event_name }}-${{ github.event.ref || github.ref }}
   cancel-in-progress: false
 
 jobs:
@@ -52,10 +55,23 @@ jobs:
         env:
           NEON_PROJECT_ID: ${{ vars.NEON_PROJECT_ID }}
           HAS_KEY: ${{ secrets.NEON_API_KEY != '' }}
+          EVENT: ${{ github.event_name }}
+          REF_TYPE: ${{ github.event.ref_type }}
+          ACTOR: ${{ github.actor }}
         run: |
           set -euo pipefail
+          if [ "${EVENT}" = "delete" ] && [ "${REF_TYPE}" != "branch" ]; then
+            echo "A ${REF_TYPE} was deleted, not a branch. Nothing to do."
+            echo "neon=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           if [ -z "${NEON_PROJECT_ID:-}" ]; then
             echo "No NEON_PROJECT_ID variable — not a Neon project. Nothing to do."
+            echo "neon=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [ "${HAS_KEY}" != "true" ] && [ "${EVENT}" = "delete" ] && [ "${ACTOR}" = "dependabot[bot]" ]; then
+            echo "::notice::Dependabot deleted this branch, so this run reads only Dependabot secrets. The weekly sweep reaps it."
             echo "neon=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
@@ -67,9 +83,9 @@ jobs:
           echo "neon=true" >> "$GITHUB_OUTPUT"
 
   reap:
-    name: Reap this PR's preview branch
+    name: Reap the deleted branch's preview branch
     needs: applicable
-    if: needs.applicable.outputs.neon == 'true' && github.event_name == 'pull_request_target'
+    if: needs.applicable.outputs.neon == 'true' && github.event_name == 'delete'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -77,7 +93,7 @@ jobs:
         env:
           NEON_API_KEY: ${{ secrets.NEON_API_KEY }}
           NEON_PROJECT_ID: ${{ vars.NEON_PROJECT_ID }}
-          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          HEAD_REF: ${{ github.event.ref }}
         run: |
           set -euo pipefail
           branch="preview/${HEAD_REF}"
@@ -109,7 +125,7 @@ jobs:
   sweep:
     name: Weekly sweep of orphaned preview branches
     needs: applicable
-    if: needs.applicable.outputs.neon == 'true' && github.event_name != 'pull_request_target'
+    if: needs.applicable.outputs.neon == 'true' && github.event_name != 'delete'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:

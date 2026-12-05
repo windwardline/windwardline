@@ -389,6 +389,17 @@ healthy, and `NEON_API_KEY` without `NEON_PROJECT_ID` is a live credential with 
 consumer. It also compares the workflow blob wherever the file exists, configured or
 not, since a seeded copy quietly edited into a no-op is the failure this is for.
 
+The reaper runs on `delete` of a branch, not on a pull request event. GitHub has
+blocked `pull_request_target` on public repositories by default since 2026-12-02,
+and the reaper's original trigger failed at startup in pathfinder and
+fleet-template the next day. Plain `pull_request` hands Dependabot-authored runs
+only Dependabot secrets. `delete` runs the default-branch workflow with Actions
+secrets and fires when a merged pull request's branch is deleted. A branch
+Dependabot deletes itself is skipped with a notice and left to the weekly sweep.
+No workflow or template in this repo may declare `pull_request_target`;
+`tests/actions-yaml-inspector-test.rb` fails on one. Elsewhere, a startup
+failure surfaces in the daily fleet-red check (`windwardline/ops`).
+
 A spending limit is a tripwire, not this control. Neon's org limit only emails at 80%
 and 100% — it does not suspend — so it records that the reaper failed rather than
 preventing the cost. Do not accept one in place of the workflow.

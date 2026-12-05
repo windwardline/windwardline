@@ -215,7 +215,10 @@ These were settled by the designer, not the owner. Each can be overruled.
   with the Node major in the repository's CI `setup-node`. A repository that
   declares neither errors. Beyond "only lockfiles changed", the diff check
   parses both lockfiles: `lockfileVersion` must not change, and every changed
-  package entry must be a named package or a dependency it newly pulls in.
+  package entry must be a named package, a dependency it newly pulls in, or
+  an existing entry whose only change is its edge to a named package. A pnpm
+  snapshot records its dependencies' resolved versions, so a transitive fix
+  rewrites its parent (pathfinder's minimatch run, 2026-12-05).
   Anything else aborts that repository.
 - **Dependabot alert field.** Reported only when the App can read alerts. A
   403 prints "not checked (no permission)", never "no alert".

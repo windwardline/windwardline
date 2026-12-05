@@ -9,7 +9,10 @@
 # Passes when lockfileVersion is unchanged, every changed or added entry comes
 # from https://registry.npmjs.org/, and every changed or added package entry is
 # a package named in --allow, or a package newly added as a dependency
-# of an allowed entry (transitively). Every other section must be identical.
+# of an allowed entry (transitively), or an existing entry whose only change is
+# a dependency edge to a package named in --allow (a pnpm snapshot records its
+# dependencies' resolved versions, so bumping a transitive package rewrites its
+# parent). Every other section must be identical.
 # Removed entries pass: a removal adds no code.
 #
 # npm reads the `packages` map of lockfileVersion 2 and 3. The legacy v2
@@ -61,8 +64,9 @@ module OsvLockfileDiff
     after.keys.reject { |k| before.key?(k) && before[k] == after[k] }
   end
 
-  # Entries are {label => [name, entry_hash, added?]}. Allowed: named in
-  # allow, or added and a dependency of an allowed entry, to a fixpoint.
+  # Entries are {label => [name, entry_hash, added?, before_hash]}. Allowed:
+  # named in allow, or added and a dependency of an allowed entry, to a
+  # fixpoint; or existing and changed only in edges to allowed names.
   # The PR merges unattended, so every changed entry must come from the public
   # registry: an npm `resolved` URL under it, or a pnpm `resolution` that is a
   # tarball under it or integrity alone (pnpm then resolves from the registry).
@@ -90,7 +94,22 @@ module OsvLockfileDiff
 
       allowed.concat(more)
     end
-    changed.keys - allowed
+    changed.keys - allowed - changed.select { |_, (_, entry, added, was)| !added && edges_only?(was, entry, allow) }.keys
+  end
+
+  # True when BEFORE and AFTER differ only in DEP_KEYS edges, and every edge
+  # that differs points at a package named in ALLOW.
+  def edges_only?(before, after, allow)
+    return false unless before.is_a?(Hash) && after.is_a?(Hash)
+    return false unless before.reject { |k, _| DEP_KEYS.include?(k) } == after.reject { |k, _| DEP_KEYS.include?(k) }
+
+    DEP_KEYS.all? do |d|
+      b = before[d] || {}
+      a = after[d] || {}
+      return false unless b.is_a?(Hash) && a.is_a?(Hash)
+
+      (b.keys | a.keys).all? { |dep| b[dep] == a[dep] || allow.include?(dep) }
+    end
   end
 
   def npm(before, after, allow)
@@ -105,7 +124,7 @@ module OsvLockfileDiff
       if name.nil?
         offences << "#{key.empty? ? '<root>' : key}: workspace entry changed"
       else
-        changed[key] = [name, ap[key].is_a?(Hash) ? ap[key] : {}, !bp.key?(key)]
+        changed[key] = [name, ap[key].is_a?(Hash) ? ap[key] : {}, !bp.key?(key), bp[key]]
         offences << "#{key}: not resolved from #{REGISTRY}" unless npm_source_ok?(changed[key][1])
       end
     end
@@ -120,7 +139,7 @@ module OsvLockfileDiff
       a = after[section] || {}
       changed_keys(before[section], a).each do |key|
         entry = a[key].is_a?(Hash) ? a[key] : {}
-        changed["#{section}/#{key}"] = [pnpm_name(key), entry, !(before[section] || {}).key?(key)]
+        changed["#{section}/#{key}"] = [pnpm_name(key), entry, !(before[section] || {}).key?(key), (before[section] || {})[key]]
         if section == "packages" && !pnpm_source_ok?(entry["resolution"])
           offences << "packages/#{key}: not resolved from #{REGISTRY}"
         end
