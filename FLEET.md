@@ -172,7 +172,11 @@ enforces it now:
   is invisible until the scan happens to run. An entry suppresses a finding;
   it does not fix one, so it is written only where there is nothing to
   upgrade to. Precedent: craft and a since-retired repo, both for
-  `extract-zip`, which has published no release since 2023. Never a blanket
+  `extract-zip`, which has published no release since 2023. A fixed release
+  still inside the seven-day soak counts as nothing to upgrade to, because the
+  required scan otherwise blocks every pull request until it clears; that
+  entry's `ignoreUntil` is the day after the soak clears, so the sweeper's run
+  that day opens the fix. Precedent: pathfinder, minimatch, 2026-12-05. Never a blanket
   ignore, never an entry without a date.
 - **Fixable advisories are remediated by the fleet sweeper.**
   `.github/workflows/fleet-osv-remediation.yml` in this repo runs
