@@ -28,16 +28,16 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '24'
+      # bash too: macOS ships 3.2, and the sweeper uses mapfile.
       - name: Install the tools the gates call
         env:
           HOMEBREW_NO_AUTO_UPDATE: "1"
           HOMEBREW_NO_INSTALL_CLEANUP: "1"
         run: |
-          for tool in gh git jq actionlint gitleaks exiftool c2patool ffmpeg; do
+          for tool in bash gh git jq actionlint gitleaks exiftool c2patool ffmpeg; do
             [ -x "/opt/homebrew/bin/$tool" ] || brew install "$tool"
             [ -x "/opt/homebrew/bin/$tool" ] || { echo "$tool is not at /opt/homebrew/bin" >&2; exit 1; }
           done
-          npm install --global pnpm@10.34.5
 
       # Runs exactly the gates AGENTS.md declares in its fleet-gates block, so the
       # contract's gate list is executable rather than prose. Byte-identical in
