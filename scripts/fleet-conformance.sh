@@ -42,8 +42,8 @@ PRIVATE_BY_DESIGN="ops"     # mirrors FLEET.md's private-by-design register
 # and reported every run rather than skipped: a skip list that cannot say why
 # is how fleet-template sat exempt while merging eight PRs through no gate.
 # Empty this the moment the hold lifts — see FLEET.md's held-repos note.
-LANE_HELD="craft"
-DEPSCAN_HELD="craft"
+LANE_HELD=""
+DEPSCAN_HELD=""
 FILES="AGENTS.md CLAUDE.md LICENSE SECURITY.md .github/dependabot.yml .github/workflows/ci.yml .github/workflows/security.yml .github/workflows/claude-review.yml"
 # Detectable parallel-stack markers (FLEET.md Preferred stack). A recorded
 # "Stack exception (owner-approved" line in the repo's AGENTS.md waives them.
@@ -1489,14 +1489,10 @@ EOF
   if [ -z "$got" ]; then
     drift="$drift missing:dependabot-auto-merge.yml"
   elif [ "$got" != "$CANONICAL_AUTOMERGE_SHA" ]; then
-    # craft is held by the owner (2026-08-17) while unrelated work finishes
-    # there, so it lags the template reorder that let the lane mint its token
-    # before reading Dependabot metadata. Named, not skipped — and reported on
-    # every run, because this file decides what merges unattended and a quiet
-    # exception here is the most expensive kind. Closing it is one command:
-    #   gh workflow ... see LANE_HELD note in FLEET.md
+    # A held repo is named on every run, never skipped: this file decides what
+    # merges unattended, so a quiet exception here is the most expensive kind.
     case " $LANE_HELD " in
-      *" $r "*) note="$note lane-behind-template:held-by-owner-2026-08-17" ;;
+      *" $r "*) note="$note lane-behind-template:held-by-owner" ;;
       *) drift="$drift auto-merge-lane:differs-from-template" ;;
     esac
   else
@@ -2572,8 +2568,7 @@ fi
 # `needs` edge must lead to the same proof. Quoted/escaped keys, flow sequences,
 # and block scalars therefore have their YAML meaning instead of a regex
 # approximation.
-# craft is held by the owner (2026-08-17) while unrelated work finishes there,
-# so its schedule guard is named rather than silently skipped.
+# A held repo's schedule guard is named rather than silently skipped.
 echo
 scan_fail=0; scan_expected=0; scan_seen=0; scan_held=0
 OSV_PIN_ROWS=""
@@ -2719,7 +2714,7 @@ EOF
         *github.event.schedule*)
           case " $DEPSCAN_HELD " in
             *" $r "*)
-              printf '%-22s %s\n' "$r" "dependency-scan:$job_id schedule guard held by owner 2026-08-17"
+              printf '%-22s %s\n' "$r" "dependency-scan:$job_id schedule guard held by owner"
               scan_held=$((scan_held + 1))
               scan_hold_observed=1
               continue

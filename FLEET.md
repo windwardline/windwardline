@@ -151,7 +151,7 @@ enforces it now:
   GHSA-2v37-7h3g-55p8 widened on the 13th, nothing looked again until the
   17th, and the daily run in between reported `success` having skipped every
   scan job. The checker rejects any job-level condition on a live dependency
-  scan unless it is the dated `craft` hold; absence of one literal schedule
+  scan unless the repo is in Held repos; absence of one literal schedule
   expression is not proof that a push-only condition admits cron.
 - **A gate states what it examined, and a gate that examined nothing fails.**
   The standing property behind several of the rules above. Six separate
@@ -498,7 +498,7 @@ nothing that accumulates, and it is as reviewable as any other row.
 | `anthropic` | none — API and OAuth credentials only | — |
 | `cloudflare` | **yes** — R2 objects, in two buckets. `windwardline-backups` holds scheduled daily copies under `<repo>/<dataset>/<YYYY>/<MM>/`: levelflow-cloud's minute bank and, since 2026-09-14, its Postgres dump at 13.4 MB a day. `windwardline-archives` (created 2026-09-21) holds permanent, write-once archives under `<repo>/<dataset>/`, uploaded by hand and never on a schedule | `windwardline-backups`: each writer's own remote prune (minute-bank keeps 60, postgres keeps 60), then the bucket's `expire-backups-after-365-days` lifecycle rule over every object (prefix `""`, set 2026-09-03). `windwardline-archives`: nothing, by design — no lifecycle expiry, an indefinite bucket lock, and no script that deletes from it. Each archive is proven before it is written by levelflow-cloud's `scripts/ops/push-archive-offbox.sh` — extracted in staging and `diff -rq` against the source, then uploaded with `copyto --ignore-existing` under a per-key lock, then streamed back to match md5, because under the lock a proof that failed after the upload would spend the key. Not `--immutable`: rclone checks it only when walking a directory, and `copyto` of one file replaced a different object with exit 0 (v1.75.1, 2026-09-22) — and gets a row in that repo's `docs/offbox-archives.md`. Why two buckets: `windwardline-backups` expires every object at 365 days, so the minute bank's `minute-bank-20260823.tar.zst`, spared by name from its writer's prune, still expires around 2027-09-02. One bucket, one uniform rule set — the weekly assertion is then total, and no permanent exception lives inside a bucket whose job is deletion. Whether a prefix-scoped lock rule outranks a catch-all lifecycle rule is **unverified**; the first cadence run answers it, and either answer keeps the split. The lock detects, it does not prevent: `cloudflare-r2-backup` is account-scoped R2 Storage Write and both daily writers hold it, so an account-scoped credential can drop the lock and then delete — the weekly read finds that up to seven days later. Object-scoped keys per bucket would prevent it; owner call, not taken. Nothing bounds the archive bucket's size but the uploads, and `ops/cost-ceiling-check.sh` sizes `windwardline-backups` against 8 GB alone, so account storage can pass R2's 10 GB free allowance with that check green. CADENCE step 5 asserts both buckets' rules and the archive objects weekly, and the monthly cadence streams each archive back for its md5. Workers, Durable Objects, Queues and Cron are paid-tier reachable but zero are deployed; a first Worker needs this row revisited |
 | `fmp` | none — request quota, nothing provisioned | — |
-| `github` | **yes** — Actions artifacts and logs | GitHub's own retention, 90 days by default. Free on public repos. The one private repo, `ops`, has spent the account's included Actions minutes since 2026-12-07: pull requests and a weekly scan on Linux, and macOS at ten times the rate only when `tests/macos_only.py` says a change needs it |
+| `github` | **yes** — Actions artifacts and logs | GitHub's own retention, 90 days by default. Free on public repos. The one private repo, `ops`, has spent the account's included Actions minutes since 2026-12-07: pull requests and a weekly scan on Linux, and macOS at ten times the rate only when `tests/macos_only.py` says a change needs it. Measured that day: an ordinary pull request bills 9 Linux minutes, about $0.05 against the included compute |
 | `groq` | none — per-token inference, nothing provisioned | — |
 | `levelflow` | none — an application token | — |
 | `local` | none — a local Jupyter token | — |
@@ -1114,7 +1114,8 @@ work it was protecting lands. The checker parses this table, including each
 
 | Repo | Held since | Behind | Closing it |
 |---|---|---|---|
-| craft | 2026-08-17 | dependency-scan schedule guard; auto-merge lane reorder | copy `templates/dependabot-auto-merge.yml` in, drop the `if:` on `Dependency scan`, then remove `craft` from both lists |
+
+None held. `craft` was, from 2026-08-17 until the owner lifted it on 2026-12-07.
 
 Two canonical-template behaviors remain unresolved owner-decision follow-ups,
 not holds or exceptions. Lines 42–43 of

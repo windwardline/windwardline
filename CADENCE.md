@@ -59,10 +59,9 @@ owner-decision items last. Its eight steps are the complete pathway named by
    are pull request, push, and daily because its advisory input changes without
    a commit. `Headers live` runs after merge on push and on the daily schedule;
    it is never a pull-request ruleset requirement.
-   The checker proves a daily cron reaches live work. `craft` remains the dated
-   hold: its dependency job is still weekly-guarded, so its daily Headers-only
-   success cannot supersede its weekly dependency result. Run seven found that
-   weekly scan failing at 09:56Z with a Headers-only success at 13:51Z the same
+   The checker proves a daily cron reaches live work. No repo is held
+   since 2026-12-07. While `craft` was, its dependency job ran weekly, and run
+   seven found that scan failing at 09:56Z with a Headers-only success at 13:51Z the same
    day. Two runs that executed different job sets are not comparable, and the
    later cannot supersede the earlier. Read the jobs, not the run conclusion: a
    green run is evidence only for the jobs it executed. Push and cron failures
