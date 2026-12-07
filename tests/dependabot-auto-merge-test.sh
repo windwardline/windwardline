@@ -43,7 +43,10 @@ cat >"$TMP/bin/gh" <<'MOCK_GH'
 #!/bin/bash
 printf 'gh %s\n' "$*" >> "$GH_CALLS"
 case "$*" in
-  *"rules/branches/"*) echo "${GATES:-4}"; exit 0 ;;
+  *"rules/branches/"*)
+    # gh prints the API's error body on stdout and exits 1.
+    if [ "${GATES_FAIL:-0}" = 1 ]; then echo '{"message":"Server Error","status":"502"}'; exit 1; fi
+    echo "${GATES-4}"; exit 0 ;;
   "api repos/"*) echo "${ALLOW_AUTO_MERGE:-true}"; exit 0 ;;
   "pr edit "*) exit 0 ;;
   "pr merge --squash --auto --delete-branch "*)
@@ -196,6 +199,13 @@ check_hold "holds a pre-1.0 package Dependabot labelled minor"
 
 reset_env; LANE_DEPS='[]'; run_lane
 check_hold "holds when Dependabot metadata is unverifiable"
+
+# An unreadable gate count is not a gate. On a 5xx the old read kept the error
+# body, `-lt` refused it, and the lane armed as though a gate existed.
+reset_env; export GATES_FAIL=1; run_lane; unset GATES_FAIL
+check_hold "holds when the gate count could not be read"
+reset_env; export GATES=""; run_lane; unset GATES
+check_hold "holds when the gate count came back empty"
 
 # A repo with no gate must hold rather than error, so that arming cannot
 # degrade into an immediate ungated merge.

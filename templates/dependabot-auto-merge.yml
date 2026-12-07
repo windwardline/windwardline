@@ -141,12 +141,18 @@ jobs:
           # this branch is defence for a repo that does not yet exist, not a
           # description of one that does.
           am=$(gh api "repos/${GITHUB_REPOSITORY}" --jq '.allow_auto_merge')
-          gates=$(gh api "repos/${GITHUB_REPOSITORY}/rules/branches/${BASE}" \
+          # gh prints an API error body on stdout, so a failed read is judged by
+          # its exit status and the count must be digits. Appending a fallback
+          # to that body made `-lt` error out, which read as "gated".
+          if ! gates=$(gh api "repos/${GITHUB_REPOSITORY}/rules/branches/${BASE}" \
             --jq '[.[] | select(.type=="required_status_checks")
-                       | .parameters.required_status_checks[].context] | length' 2>/dev/null || echo 0)
-          echo "allow_auto_merge=${am} required_status_checks=${gates:-0}"
-          if [ "$am" != "true" ] || [ "${gates:-0}" -lt 1 ]; then
-            hold "no merge gate here (allow_auto_merge=${am}, required checks=${gates:-0}) — arming would merge immediately"
+                       | .parameters.required_status_checks[].context] | length' 2>/dev/null); then
+            gates=0
+          fi
+          case "$gates" in ''|*[!0-9]*) gates=0 ;; esac
+          echo "allow_auto_merge=${am} required_status_checks=${gates}"
+          if [ "$am" != "true" ] || [ "$gates" -lt 1 ]; then
+            hold "no merge gate here (allow_auto_merge=${am}, required checks=${gates}) — arming would merge immediately"
           fi
 
           # Label majors before any hold can fire. A PR is often both a major
