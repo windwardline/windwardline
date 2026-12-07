@@ -1,0 +1,68 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+# macOS, not ubuntu: bootstrap-repo.sh pins /opt/homebrew tools and reads the
+# Keychain, so its suite can only run where it does. Runners are free here
+# because the repo is public.
+jobs:
+  verify:
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+      - name: Install the tools the gates call
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_CLEANUP: "1"
+        run: |
+          for tool in gh git jq actionlint gitleaks exiftool c2patool ffmpeg; do
+            [ -x "/opt/homebrew/bin/$tool" ] || brew install "$tool"
+            [ -x "/opt/homebrew/bin/$tool" ] || { echo "$tool is not at /opt/homebrew/bin" >&2; exit 1; }
+          done
+
+      # Runs exactly the gates AGENTS.md declares in its fleet-gates block, so the
+      # contract's gate list is executable rather than prose. Byte-identical in
+      # every fleet repository with CI; the conformance checker compares it.
+      - name: Run declared gates
+        run: |
+          gates=$(awk '/^```fleet-gates$/{o=1;next} o&&/^```$/{o=0;next} o&&/^gate: /{sub(/^gate: /,"");print}' AGENTS.md)
+          [ -n "$gates" ] || { echo "AGENTS.md declares no gate: entry in its fleet-gates block" >&2; exit 1; }
+          n=0
+          while IFS= read -r gate; do
+            [ -n "$gate" ] || continue
+            echo "::group::$gate"
+            sh -c "$gate"
+            echo "::endgroup::"
+            n=$((n + 1))
+          done <<< "$gates"
+          echo "$n declared gate(s) executed."
+
+  # The checker's own harness: the release: line in AGENTS.md. It decides what
+  # every other repository is held to, so it gates every change here.
+  checker:
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Run the conformance checker's harness
+        run: bash tests/fleet-conformance-test.sh
