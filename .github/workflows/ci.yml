@@ -37,6 +37,7 @@ jobs:
             [ -x "/opt/homebrew/bin/$tool" ] || brew install "$tool"
             [ -x "/opt/homebrew/bin/$tool" ] || { echo "$tool is not at /opt/homebrew/bin" >&2; exit 1; }
           done
+          npm install --global pnpm@10.34.5
 
       # Runs exactly the gates AGENTS.md declares in its fleet-gates block, so the
       # contract's gate list is executable rather than prose. Byte-identical in
