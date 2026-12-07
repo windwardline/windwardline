@@ -81,10 +81,6 @@ module ActionsYamlInspector
     end
   end
 
-  def pull_request_trigger?(parsed)
-    trigger_names(parsed).any? { |name| %w[pull_request pull_request_target].include?(name) }
-  end
-
   # GitHub blocks pull_request_target on public repositories by default from
   # 2026-12-02, so a fleet workflow that declares it fails at startup.
   def pull_request_target_trigger?(parsed)
@@ -1039,8 +1035,6 @@ if $PROGRAM_NAME == __FILE__
   begin
     parsed = ActionsYamlInspector.parse($stdin.read)
     case ARGV.fetch(0, "")
-    when "pr-trigger"
-      exit(ActionsYamlInspector.pull_request_trigger?(parsed) ? 0 : 1)
     when "uses"
       puts JSON.generate(ActionsYamlInspector.uses_entries(parsed))
     when "security"
@@ -1050,7 +1044,7 @@ if $PROGRAM_NAME == __FILE__
     when "sweeper"
       puts JSON.generate(ActionsYamlInspector.sweeper_analysis(parsed))
     else
-      warn "usage: #{File.basename(__FILE__)} {pr-trigger|uses|security|dependabot|sweeper}"
+      warn "usage: #{File.basename(__FILE__)} {uses|security|dependabot|sweeper}"
       exit 2
     end
   rescue ActionsYamlInspector::ParseError, KeyError => e

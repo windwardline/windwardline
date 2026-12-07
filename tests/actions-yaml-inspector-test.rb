@@ -107,8 +107,8 @@ class ActionsYamlInspectorTest < Minitest::Test
     tagged = parse("!!str on:\n  pull_request:\n")
     escaped = parse(%("o\\u006e":\n  pull_request_target:\n))
 
-    assert ActionsYamlInspector.pull_request_trigger?(tagged)
-    assert ActionsYamlInspector.pull_request_trigger?(escaped)
+    assert_equal %w[pull_request], ActionsYamlInspector.trigger_names(tagged)
+    assert_equal %w[pull_request_target], ActionsYamlInspector.trigger_names(escaped)
   end
 
   def test_nested_pull_request_text_is_not_a_trigger
@@ -120,7 +120,7 @@ class ActionsYamlInspectorTest < Minitest::Test
               description: pull_request
     YAML
 
-    refute ActionsYamlInspector.pull_request_trigger?(parsed)
+    assert_equal %w[workflow_dispatch], ActionsYamlInspector.trigger_names(parsed)
   end
 
 def test_pull_request_target_trigger_is_detected_in_every_on_shape

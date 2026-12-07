@@ -5,8 +5,8 @@
 # 2 = the audit could not be completed and no drift classification is valid.
 #
 # The fleet is derived live: every non-archived repo under the owner, templates
-# included, minus the exceptions register (FLEET.md). A new repo is in scope the
-# moment it exists — inclusion is the default, exemption is the explicit act.
+# included. No repo is exempt from CI (FLEET.md). A new repo is in scope the
+# moment it exists.
 #
 # FLEET.md is the standard; this script is its enforcement. Change them together.
 
@@ -36,7 +36,7 @@ command -v ruby >/dev/null 2>&1 || { echo "ERROR: ruby is required for fail-clos
 [ -r "$PIN_AUDITOR" ] || { echo "ERROR: action-pin auditor is missing: $PIN_AUDITOR" >&2; exit 2; }
 [ -r "$MEDIA_AUDITOR" ] || { echo "ERROR: published-media auditor is missing: $MEDIA_AUDITOR" >&2; exit 2; }
 [ -r "$SUPABASE_AUDITOR" ] || { echo "ERROR: Supabase grants auditor is missing: $SUPABASE_AUDITOR" >&2; exit 2; }
-EXEMPT="windwardline ops"   # mirrors FLEET.md's exceptions register exactly
+NO_DEPLOYMENT="windwardline ops"   # mirrors FLEET.md's exceptions register exactly
 PRIVATE_BY_DESIGN="ops"     # mirrors FLEET.md's private-by-design register
 # Repos the owner has reserved, which therefore lag a fleet-wide change. Named
 # and reported every run rather than skipped: a skip list that cannot say why
@@ -53,6 +53,8 @@ ALT_HOST_FILES="netlify.toml fly.toml render.yaml railway.json"
 # floating pointer: changing the caller requires changing its canonical file,
 # this expected blob, and every fleet copy in one reviewed rollout.
 EXPECTED_REVIEW_CALLER_SHA="d2ef3e401767662eacf7f78cbe7c4f5e71eeeb6d"
+# The same file with its `uses:` line set to ./.github/workflows/claude-review.yml.
+EXPECTED_HOME_REVIEW_CALLER_SHA="c59799236d9d155928bda76a36da4114a5c419ca"
 # Every REST read goes through this status-preserving boundary. `gh api` returns
 # non-zero for both a real 404 and a refusal, and its error text is not a status:
 # a 403 body may itself contain "Not Found". Only the HTTP status may classify
@@ -665,15 +667,8 @@ snapshot_count=$(printf '%s\n' "$REPO_SHA_ROWS" | awk 'NF { n++ } END { print n+
   || die_incomplete "repository snapshot population covered $snapshot_count of $repo_actual repositories."
 
 REPOS=""
-for r in $ALL; do
-  skip=0
-  for e in $EXEMPT; do [ "$r" = "$e" ] && skip=1; done
-  [ "$skip" -eq 0 ] && REPOS="$REPOS $r"
-done
-if [ -z "${REPOS// /}" ]; then
-  die_incomplete "fleet enumeration returned no repos after applying the exceptions register."
-fi
-echo "Fleet (live from github.com/$OWNER, minus exceptions register):$REPOS"
+for r in $ALL; do REPOS="$REPOS $r"; done
+echo "Fleet (live from github.com/$OWNER):$REPOS"
 echo
 
 
@@ -837,8 +832,8 @@ DELIVERY_COUNT=$(printf '%s\n' "$DELIVERY_RULES" | awk 'NF { n++ } END { print n
 echo "CONVERGE delivery rules derived from FLEET.md: $DELIVERY_COUNT"
 echo
 
-# Registers are duplicated in shell variables only because the exemption list
-# is needed before FLEET.md's later checks run. Assert those executable copies
+# Registers are duplicated in shell variables only because their rows
+# are needed before FLEET.md's later checks run. Assert those executable copies
 # against the governing tables on every invocation so a documentation edit
 # cannot silently leave policy behind.
 register_rows() {
@@ -866,7 +861,7 @@ normalize_words() {
   tr ' ' '\n' | awk 'NF' | LC_ALL=C sort -u
 }
 
-doc_exempt=$(register_rows '## Exceptions register') \
+doc_no_deployment=$(register_rows '## Exceptions register') \
   || die_incomplete "FLEET.md Exceptions register was missing or duplicated."
 doc_private=$(register_rows '## Repository visibility') \
   || die_incomplete "FLEET.md private-by-design register was missing or duplicated."
@@ -876,13 +871,13 @@ doc_lane_held=$(register_rows '## Held repos' 'auto-merge lane') \
   || die_incomplete "FLEET.md Held repos register was missing or duplicated."
 doc_scan_held=$(register_rows '## Held repos' 'dependency-scan') \
   || die_incomplete "FLEET.md Held repos register was missing or duplicated."
-code_exempt=$(printf '%s\n' "$EXEMPT" | normalize_words)
+code_no_deployment=$(printf '%s\n' "$NO_DEPLOYMENT" | normalize_words)
 code_private=$(printf '%s\n' "$PRIVATE_BY_DESIGN" | normalize_words)
 code_held=$(printf '%s\n%s\n' "$LANE_HELD" "$DEPSCAN_HELD" | normalize_words)
 code_lane_held=$(printf '%s\n' "$LANE_HELD" | normalize_words)
 code_scan_held=$(printf '%s\n' "$DEPSCAN_HELD" | normalize_words)
-[ "$doc_exempt" = "$code_exempt" ] \
-  || die_incomplete "FLEET.md Exceptions register does not match checker EXEMPT."
+[ "$doc_no_deployment" = "$code_no_deployment" ] \
+  || die_incomplete "FLEET.md Exceptions register does not match checker NO_DEPLOYMENT."
 [ "$doc_private" = "$code_private" ] \
   || die_incomplete "FLEET.md private-by-design register does not match checker PRIVATE_BY_DESIGN."
 [ "$doc_held" = "$code_held" ] \
@@ -891,7 +886,7 @@ code_scan_held=$(printf '%s\n' "$DEPSCAN_HELD" | normalize_words)
   || die_incomplete "FLEET.md auto-merge held rows do not match checker LANE_HELD."
 [ "$doc_scan_held" = "$code_scan_held" ] \
   || die_incomplete "FLEET.md dependency-scan held rows do not match checker DEPSCAN_HELD."
-registered_repos=$(printf '%s\n%s\n%s\n%s\n' "$EXEMPT" "$PRIVATE_BY_DESIGN" "$LANE_HELD" "$DEPSCAN_HELD" \
+registered_repos=$(printf '%s\n%s\n%s\n%s\n' "$NO_DEPLOYMENT" "$PRIVATE_BY_DESIGN" "$LANE_HELD" "$DEPSCAN_HELD" \
   | normalize_words)
 for registered_repo in $registered_repos; do
   capture_repo_snapshot "$registered_repo"
@@ -919,6 +914,11 @@ else
 fi
 [ "$CANONICAL_REVIEW_CALLER_SHA" = "$EXPECTED_REVIEW_CALLER_SHA" ] \
   || die_incomplete "canonical review caller differs from the checker's reviewed behavior lock."
+# In windwardline that filename is the reusable itself, so its caller has another
+# name and calls by local path: a pull request that edits the reusable is then
+# reviewed by its own edit. It is the template with that one line changed, and
+# the expected blob is locked like the template's.
+HOME_REVIEW_CALLER=.github/workflows/claude-review-caller.yml
 echo
 
 # Every Secret scan caller must execute the newest immutable fleet-action
@@ -1213,6 +1213,7 @@ $rows"
     workflow_path=${run_path%%@*}
     case "$workflow_path" in
       .github/workflows/claude-review.yml|.github/workflows/dependabot-auto-merge.yml) continue ;;
+      "$HOME_REVIEW_CALLER") [ "$repo" != windwardline ] || continue ;;
     esac
     job_page=1
     run_job_total=0
@@ -1390,8 +1391,19 @@ for r in $REPOS; do
     || die_incomplete "$r default-branch tree was truncated; repository predicates would be partial."
   repo_tree=$JSON
 
+  no_deployment=0
+  case " $NO_DEPLOYMENT " in *" $r "*) no_deployment=1 ;; esac
+  review_caller=.github/workflows/claude-review.yml
+  expected_review_caller_sha=$CANONICAL_REVIEW_CALLER_SHA
+  required_files=$FILES
+  if [ "$r" = windwardline ]; then
+    review_caller=$HOME_REVIEW_CALLER
+    expected_review_caller_sha=$EXPECTED_HOME_REVIEW_CALLER_SHA
+    required_files="$FILES $HOME_REVIEW_CALLER"
+  fi
+
   # Required files at the audit-wide default-branch snapshot.
-  for f in $FILES; do
+  for f in $required_files; do
     if [ "$f" = SECURITY.md ]; then
       if optional_content "repos/$OWNER/$r/contents/$f?ref=$repo_sha" "$r $f at $repo_sha"; then
         security_doc=$CONTENT
@@ -1408,7 +1420,7 @@ for r in $REPOS; do
       file_sha=$(printf '%s' "$JSON" | jq -er '.sha | select(type == "string")' 2>/dev/null) \
         || die_incomplete "$r $f response had no SHA."
       is_sha "$file_sha" || die_incomplete "$r $f response had a malformed SHA."
-      [ "$f" != ".github/workflows/claude-review.yml" ] || review_caller_sha=$file_sha
+      [ "$f" != "$review_caller" ] || review_caller_sha=$file_sha
     else
       drift="$drift missing:$f"
     fi
@@ -1432,14 +1444,14 @@ EOF
   fi
   if [ -n "$DEPLOYMENT_URL" ]; then
     production_seen=$((production_seen + 1))
+    [ "$no_deployment" -eq 0 ] || drift="$drift no-deployment-stale:SECURITY.md-names-an-origin"
   fi
-  if [ -n "$review_caller_sha" ] && [ "$review_caller_sha" != "$CANONICAL_REVIEW_CALLER_SHA" ]; then
+  if [ -n "$review_caller_sha" ] && [ "$review_caller_sha" != "$expected_review_caller_sha" ]; then
     drift="$drift review-caller:differs-from-template"
   fi
 
   # Read once for the stack-exception waiver near the end of this loop. The
-  # CONVERGE citation and gate-enumeration checks moved OUT of this loop — see
-  # the all-repos pass below — because this loop skips the exceptions register.
+  # CONVERGE citation and gate-enumeration checks have their own pass below.
   if optional_content "repos/$OWNER/$r/contents/AGENTS.md?ref=$repo_sha" "$r AGENTS.md at $repo_sha"; then
     agents=$CONTENT
   else
@@ -1557,6 +1569,14 @@ EOF
            ($path | package_dir)]])
       | unique | sort | .[] | @tsv
     ') || die_incomplete "$r expected Dependabot ecosystem population could not be derived."
+    # The standards home also carries the canonical templates, whose pins its
+    # Dependabot moves; the directories were derived from its tree above.
+    if [ "$r" = windwardline ]; then
+      expected_dependabot_rows=$(printf '%s\n' "$template_pin_dirs" \
+        | awk -v rows="$expected_dependabot_rows" 'BEGIN { print rows } NF { print "github-actions\t" $0 }' \
+        | awk 'NF' | LC_ALL=C sort -u) \
+        || die_incomplete "$r template Dependabot population could not be derived."
+    fi
     actual_dependabot_rows=$(printf '%s' "$db_analysis" | jq -r '
       [.lanes[] | .ecosystem as $ecosystem | .paths[] | [$ecosystem, .]]
       | unique | sort | .[] | @tsv
@@ -1768,8 +1788,10 @@ EOF
     vj=$CONTENT
   fi
   if [ -z "$vj" ]; then
-    drift="$drift missing:vercel.json"
+    # The register excuses the two repos that deploy nothing, and only from this.
+    [ "$no_deployment" -eq 1 ] || drift="$drift missing:vercel.json"
   else
+    [ "$no_deployment" -eq 0 ] || drift="$drift no-deployment-stale:carries-vercel.json"
     printf '%s' "$vj" | jq -e . >/dev/null 2>&1 \
       || die_incomplete "$r vercel.json decoded to malformed JSON."
     catchall_routes=$(printf '%s' "$vj" | jq -er '[.headers[]? | select(.source == "/(.*)")] | length' 2>/dev/null) \
@@ -2049,22 +2071,16 @@ else
 fi
 
 # The CONVERGE citation and the gate enumeration, across EVERY non-archived
-# repo — the exceptions register does NOT apply here.
+# repo.
 #
 # Owner ruling 2026-08-20: "the same standard everywhere. No variations, no
-# accommodations, no weaknesses." The register exists because some repos have no
-# CI, and a repo with no CI cannot carry a ruleset or an auto-merge lane. But the
-# WORKING METHOD is not a CI feature. It binds an agent editing a snapshot in
+# accommodations, no weaknesses." It binds an agent editing a snapshot in
 # `ops` exactly as it binds one editing an engine in `levelflow-cloud`, and the
 # standards home is the last place the standard should fail to reach. The global
 # `~/AGENTS.md` says so directly: the cycle "binds every agent on every project,
 # including repos outside the fleet."
 #
-# Deliberately outside the main loop, in the same shape as the visibility and
-# suppression audits below: those cover the exempted repos too, and for the same
-# reason — an exemption from one rule is not an exemption from every rule. The
-# gate enumeration is derived from each repo's own .github/workflows/, so a repo
-# with no workflows passes it trivially rather than needing to be excused.
+# The gate enumeration is derived from each repo's own .github/workflows/.
 echo
 cite_fail=0
 cite_seen=0
@@ -2242,7 +2258,7 @@ CYCLE_EOF
   fi
 done
 if [ "$cite_fail" -eq 0 ]; then
-  echo "CONVERGE citation and gate enumeration conformant — every repo named above, exceptions register included."
+  echo "CONVERGE citation and gate enumeration conformant — every repo named above."
 else
   fail=1
 fi
@@ -2406,8 +2422,7 @@ fi
 # control before it is anything else — on 2026-08-16 eight private repos burned
 # 90% of the 3,000-minute monthly allowance by day 16, and publishing five of
 # them removed the entire overage without touching a workflow. Deliberately
-# outside the loop above: it covers the exempted repos too, because two of the
-# exemptions are private and this register is what makes that deliberate
+# outside the loop above: this register is what makes a private repo deliberate
 # rather than drift.
 #
 # Checked both directions. A repo that goes private starts costing money; a
@@ -2442,8 +2457,7 @@ EOF
 fi
 
 # Branch deletion on merge, across the whole account. Deliberately outside the
-# main loop and alongside visibility: it covers the exempted repos too, because
-# the no-CI repos merge by hand and accumulate branches exactly like the rest.
+# main loop and alongside visibility.
 #
 # This is a real gap, not tidiness. The standing flow is
 # `gh pr merge --squash --auto --delete-branch`, but `--delete-branch` only acts
@@ -2544,105 +2558,6 @@ EOF
   else
     fail=1
   fi
-fi
-
-# Exemption premises, re-verified every run. An exemption is a claim about a
-# repo ("no CI"), and a blanket skip list can never notice when that claim stops
-# being true — the skip is exactly what stops anyone looking. fleet-template was
-# exempted as "no CI, no ruleset", then grew ci.yml, security.yml and a review
-# lane; it ran 61 pull_request builds and merged eight PRs through no gate at
-# all, and the checker stayed silent because it had been told not to look.
-#
-# The standing rule is that every repo WITH CI carries the ruleset and
-# auto-merge, no exceptions — so an exempt repo that has CI is not an exception,
-# it is an unapplied rule. This pass re-derives the premise from remote state
-# instead of trusting the register.
-workflow_has_pr_trigger() {
-  ruby "$YAML_INSPECTOR" pr-trigger
-}
-
-echo
-exempt_fail=0
-alertprem_fail=0
-alertprem_seen=0
-for e in $EXEMPT; do
-  live_pr_workflows=""
-  capture_repo_snapshot "$e"
-  default_sha=$SNAPSHOT_SHA
-
-  required_json "repos/$OWNER/$e/git/trees/$default_sha?recursive=1" "$e default-branch tree for exemption premise"
-  json_shape "$e default-branch tree for exemption premise" '
-    type == "object" and .sha == "'"$default_sha"'"
-    and (.truncated | type == "boolean") and (.tree | type == "array")
-    and all(.tree[]; (.path | type == "string") and (.type | type == "string"))
-  '
-  [ "$(printf '%s' "$JSON" | jq -r '.truncated')" = false ] \
-    || die_incomplete "$e default-branch tree was truncated; exemption audit would be partial."
-  manifest=$(printf '%s' "$JSON" | jq -r '
-    [.tree[] | select(.type == "blob") | .path
-     | select(test("(^|/)(package\\.json|requirements\\.txt|Gemfile|go\\.mod|Cargo\\.toml|pom\\.xml)$"))]
-    | first // empty
-  ') || die_incomplete "$e dependency-manifest premise could not be derived from its default-branch tree."
-  if [ -n "$manifest" ]; then
-    alertprem_seen=$((alertprem_seen + 1))
-    api_get "repos/$OWNER/$e/vulnerability-alerts" "$e Dependabot vulnerability-alert premise"
-    alert_rc=$?
-    case "$alert_rc:$API_STATUS" in
-      0:204) ;;
-      1:404)
-        printf '%-22s %s\n' "$e" "alert-premise-stale: carries $manifest but Dependabot alerts are off"
-        alertprem_fail=1
-        ;;
-      0:*) die_incomplete "$e vulnerability-alert premise returned unexpected HTTP $API_STATUS." ;;
-      *) die_incomplete "$e vulnerability-alert premise could not be read." ;;
-    esac
-  fi
-  workflow_rows=$(printf '%s' "$JSON" | jq -r '
-    .tree[] | select(.type == "blob") | .path
-    | select(test("^\\.github/workflows/[^/]+\\.ya?ml$"))
-    | sub("^\\.github/workflows/"; "")
-    | @base64
-  ') || die_incomplete "$e workflow names could not be extracted from the default-branch tree."
-  if [ -n "$workflow_rows" ]; then
-    while IFS= read -r encoded_workflow_row; do
-      [ -n "$encoded_workflow_row" ] || continue
-      workflow_name=$(printf '%s' "$encoded_workflow_row" | decode_base64 2>/dev/null) \
-        || die_incomplete "$e workflow-name row could not be decoded."
-      printf '%s' "$workflow_name" | grep -qE '^[^/]+\.ya?ml$' \
-        || die_incomplete "$e workflow-name row had an unexpected shape."
-      encoded_workflow=$(printf '%s' "$workflow_name" | jq -sRr @uri)
-      required_content "repos/$OWNER/$e/contents/.github/workflows/$encoded_workflow?ref=$default_sha" \
-        "$e $workflow_name current workflow for exemption premise"
-      printf '%s\n' "$CONTENT" | workflow_has_pr_trigger
-      trigger_rc=$?
-      case "$trigger_rc" in
-        0) live_pr_workflows="$live_pr_workflows,$workflow_name" ;;
-        1) ;;
-        *) die_incomplete "$e $workflow_name workflow trigger syntax was ambiguous; could not prove the no-CI exemption." ;;
-      esac
-    done <<EOF
-$workflow_rows
-EOF
-  fi
-  if [ -n "$live_pr_workflows" ]; then
-    printf '%-22s %s\n' "$e" "exemption-stale: live pull_request workflow(s) on the default branch: ${live_pr_workflows#,} — ruleset and auto-merge are now required"
-    exempt_fail=1
-  fi
-done
-if [ "$exempt_fail" -eq 0 ]; then
-  echo "Exemption premises hold — no exempt repo has a current default-branch workflow with a live pull_request trigger."
-else
-  fail=1
-fi
-
-if [ "$alertprem_fail" -eq 0 ]; then
-  if [ "$alertprem_seen" -eq 0 ]; then
-    echo "Alert premises hold — no exempt repo carries a dependency manifest."
-  else
-    echo "Alert premises hold — all $alertprem_seen exempt repo(s) with a manifest have alerts on."
-  fi
-else
-  fail=1
 fi
 
 # Dependency scans need both halves of the daily guarantee: a live reusable OSV
@@ -2926,9 +2841,7 @@ fi
 # to run afterwards. That is the same shape as every other defect this script
 # exists for: a control that reports success without having evaluated anything.
 #
-# Swept across every non-archived repo rather than inside the loop above,
-# because an exempt repo can carry a suppression too — and the exempt repos are
-# precisely the ones with no CI to fail when a date lapses.
+# Swept across every non-archived repo in its own pass.
 echo
 today=$(date -u +%F)
 supp_fail=0
@@ -2991,9 +2904,8 @@ else
 fi
 
 # Action pin comments, in one pass across the whole account. Deliberately not
-# inside the loop above: this audit covers every non-archived repo, including
-# the three the checker exempts. Both original rot cases sat in exempt repos —
-# this repo's own review lane, and fleet-template, which is how a bad comment
+# inside the loop above. The two original rot cases sat in
+# this repo's own review lane and fleet-template, which is how a bad comment
 # would reach every repo created after it.
 echo
 # $0 was resolved through any symlink at startup, and the auditor is invoked
@@ -3015,8 +2927,7 @@ esac
 # non-archived repo is read at the snapshot commit captured above, its bytes are
 # hashed back to the blob SHA the tree named, and it is scanned for an embedded
 # C2PA manifest, a remote-manifest reference, or an IPTC AI digitalSourceType.
-# The exempt repos are swept too: a marker is a property of the file, not of the
-# repository's CI. There is no cache: every run reads every byte again.
+# There is no cache: every run reads every byte again.
 echo
 media_rc=0
 printf '%s\n' "$REPO_SHA_ROWS" \
