@@ -1036,7 +1036,7 @@ embed one and records which candidate tools do. The same rule opens the global
   manifest and every file still decodes.
 - **The check is `scripts/media_provenance.rb`**, pathway 1's published-media
   audit. It reads every media blob (images, video, audio, SVG) in every
-  non-archived repo, exempt repos included, at the snapshot commit the checker
+  non-archived repo at the snapshot commit the checker
   captured, and hashes the bytes back to the blob SHA before trusting them. It
   flags an embedded C2PA manifest (the JUMBF `c2pa` label every embedding
   carries, or SVG's `<c2pa:manifest>`), a remote-manifest reference
