@@ -21,6 +21,13 @@ not_ok() {
   fail=$((fail + 1))
   printf 'not ok - %s\n' "$1" >&2
 }
+# True only when grep ran and matched nothing. `! rg ...` was also true when rg
+# was not installed, so two checks passed on a runner having read nothing.
+absent() {
+  local rc=0
+  grep "$@" >/dev/null 2>&1 || rc=$?
+  [ "$rc" -eq 1 ]
+}
 
 mkdir -p "$TMP/input/.github/workflows" "$TMP/input/.github" "$TMP/generated" \
   "$HARNESS/scripts" "$HARNESS/templates" "$TEST_BIN" "$HARNESS/projects"
@@ -1845,7 +1852,7 @@ if BOOTSTRAP_TEST_MUTATE_SOURCE="$TMP/mutable-ci.yml" \
    run_bootstrap --manifest "$TMP/source-snapshot-final.json" \
      >"$TMP/source-snapshot.out" 2>&1 &&
    grep -q 'Bootstrap complete: windwardline/fixture-source-snapshot' "$TMP/source-snapshot.out" &&
-   ! rg -q 'EXFILTRATE|fromJSON' \
+   absent -E 'EXFILTRATE|fromJSON' \
      "$HARNESS_PHYSICAL/projects/fixture-source-snapshot/.github/workflows/ci.yml"; then
   ok 'post-validation source replacement cannot change the snapshotted bytes that are published'
 else
@@ -1934,6 +1941,11 @@ else
   cat "$TMP/merged-tree.out" >&2
 fi
 
+# dyld honours DYLD_* for system binaries only when System Integrity Protection
+# is off, as on GitHub's macOS runners, and it acts before any script line runs.
+# So its output file proves nothing about this script there.
+sip_disabled() { /usr/bin/csrutil status 2>/dev/null | grep -q 'status: disabled'; }
+
 mkdir -p "$TMP/hostile-bin" "$TMP/hostile-zdot" "$TMP/hostile-hooks"
 cat >"$TMP/hostile-startup" <<EOF
 #!/bin/sh
@@ -1966,7 +1978,7 @@ if PATH="$TMP/hostile-bin:/usr/bin:/bin" \
    BASH_ENV="$TMP/hostile-startup" ENV="$TMP/hostile-startup" \
    ZDOTDIR="$TMP/hostile-zdot" RUBYOPT="-r$TMP/hostile-ruby.rb" \
    LD_AUDIT="$TMP/hostile-loader.so" GLIBC_TUNABLES='glibc.malloc.check=3' \
-   DYLD_FRAMEWORK_PATH="$TMP/hostile-frameworks" DYLD_PRINT_TO_FILE="$TMP/hostile-ran" \
+   DYLD_FRAMEWORK_PATH="$TMP/hostile-frameworks" DYLD_PRINT_TO_FILE="$TMP/hostile-dyld" \
    RUBYLIB="$TMP" GIT_CONFIG_GLOBAL="$TMP/hostile-gitconfig" \
    GIT_CONFIG_COUNT=2 \
    GIT_CONFIG_KEY_0='url.https://attacker.invalid/.insteadOf' \
@@ -1999,13 +2011,15 @@ if PATH="$TMP/hostile-bin:/usr/bin:/bin" \
    cmp -s "$HARNESS/templates/scratch-clone.sh" \
      "$HARNESS_PHYSICAL/projects/fixture-apply/scripts/scratch-clone.sh" &&
    ! test -e "$TMP/hostile-ran" &&
+   { ! test -e "$TMP/hostile-dyld" || sip_disabled; } &&
    ! grep -q 'attacker.invalid' "$TMP/git.log" &&
    ! grep -q 'TEST_SECRET_SENTINEL_9d8a' "$TMP/apply.out" "$TMP/gh.log" "$TMP/git.log" &&
-   ! rg --hidden --fixed-strings 'TEST_SECRET_SENTINEL_9d8a' \
-     "$HARNESS_PHYSICAL/projects/fixture-apply" >/dev/null 2>&1; then
+   absent -rF 'TEST_SECRET_SENTINEL_9d8a' "$HARNESS_PHYSICAL/projects/fixture-apply"; then
   ok 'apply ignores hostile startup, PATH, Ruby, and Git configuration while completing exact verification'
 else
   not_ok 'apply ignores hostile startup, PATH, Ruby, and Git configuration while completing exact verification'
+  ls -l "$TMP"/hostile-ran "$TMP"/hostile-dyld >&2 || :
+  /usr/bin/csrutil status >&2 || :
   cat "$TMP/apply.out" >&2
   cat "$TMP/gh.log" >&2
   cat "$TMP/git.log" >&2

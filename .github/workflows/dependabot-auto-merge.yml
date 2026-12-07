@@ -1,0 +1,271 @@
+name: Dependabot auto-merge
+
+# Byte-identical in every fleet repo that takes it. See FLEET.md.
+#
+# The repo's `main-requires-green-ci` ruleset — zero bypass actors — is the only
+# thing that decides whether a merge happens. A bug here cannot merge red CI:
+# every merge path below goes through GitHub, which refuses outright while any
+# required check is unmet, and nothing in this file can waive that.
+#
+# It normally merges nothing itself, arming GitHub's native auto-merge instead.
+# The exception is narrow and is the whole reason the fallback below exists:
+# GitHub will not ARM a pull request that is already mergeable, so on a repo
+# whose checks finish faster than this job runs, arming fails and the lane must
+# complete its own decision by merging. That call is gated identically.
+#
+# The credential upgrades itself. If FLEET_AUTOMERGE_APP_ID and
+# FLEET_AUTOMERGE_PRIVATE_KEY are present as DEPENDABOT secrets, the lane mints
+# a GitHub App installation token and uses it; otherwise it falls back to
+# GITHUB_TOKEN. This matters because a push attributed to GITHUB_TOKEN creates
+# no workflow run at all — silently, nothing in the Actions tab — so on the
+# fallback path an auto-merged commit does not fire the post-merge
+# `Headers live` probe, and levelflow-cloud (the fleet's only Actions-based
+# deploy on push) stays out of the lane entirely. Adding the two secrets
+# removes both limits with no change to this file.
+#
+# They must be DEPENDABOT secrets, not Actions secrets: a Dependabot-triggered
+# run cannot read Actions secrets, and they resolve to an empty string rather
+# than erroring — which here degrades to the GITHUB_TOKEN path rather than
+# failing, so check the run summary to confirm which credential was used.
+
+on:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: dependabot-auto-merge-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  # Job id with no `name:`, so the check renders exactly "dependabot-auto-merge"
+  # — the string fleet-conformance.sh excludes from its required-checks audit.
+  # This job arms the merge; it must never become a required check.
+  dependabot-auto-merge:
+    # The PR author, not github.actor: a manual re-run flips the actor to a
+    # human, disabling the guard exactly when someone is poking at a failing
+    # PR. The head-repo comparison keeps forks out without naming a repo,
+    # which is what lets this file stay byte-identical fleet-wide.
+    if: >-
+      github.event.pull_request.user.login == 'dependabot[bot]'
+      && github.repository_owner == 'windwardline'
+      && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      APP_ID: ${{ secrets.FLEET_AUTOMERGE_APP_ID }}
+    steps:
+      # A set-but-mangled key fails deep inside the mint step below as
+      # "Invalid keyData" / ASN.1 "not enough data", which names neither the
+      # cause nor the fix. It happens for one boring reason: the PEM went
+      # through something that lost its line breaks — the macOS Keychain's
+      # `security` round trip does exactly this. Runs BEFORE the mint so the
+      # message arrives before the stack trace. Shape only; nothing about the
+      # key is printed.
+      - name: Sanity-check the credential shape
+        if: env.APP_ID != ''
+        env:
+          APP_KEY: ${{ secrets.FLEET_AUTOMERGE_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          if [[ "${APP_KEY%%$'\n'*}" != *'BEGIN '*'PRIVATE KEY'* ]]; then
+            echo "::error::FLEET_AUTOMERGE_PRIVATE_KEY is set but is not a PEM — its first line carries no PEM header. Re-set it straight from the file, with no intermediate storage: gh secret set FLEET_AUTOMERGE_PRIVATE_KEY --app dependabot -R ${GITHUB_REPOSITORY} < key.pem"
+            exit 1
+          fi
+          echo "credential shape OK ($(printf '%s' "$APP_KEY" | wc -l | tr -d ' ') line breaks)"
+
+      # Skipped when the secrets are absent; the token expression below then
+      # falls back to GITHUB_TOKEN, so the lane works either way.
+      - name: Mint the fleet auto-merge token
+        id: apptoken
+        if: env.APP_ID != ''
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ secrets.FLEET_AUTOMERGE_APP_ID }}
+          private-key: ${{ secrets.FLEET_AUTOMERGE_PRIVATE_KEY }}
+
+      # Runs AFTER the mint so it can use the App token. On a private repo the
+      # Dependabot-scoped GITHUB_TOKEN cannot list a PR's commits — this step
+      # 403ed on a private repo (2026-08-17) and killed the job before the token
+      # was ever minted, which read as an App failure and was not one. Outputs
+      # populate only when the PR carries solely Dependabot commits with a
+      # verified signature, so a human fixup means owning the merge.
+      - name: Read Dependabot metadata
+        id: meta
+        uses: dependabot/fetch-metadata@25dd0e34f4fe68f24cc83900b1fe3fe149efef98 # v3.1.0
+        with:
+          github-token: ${{ steps.apptoken.outputs.token || github.token }}
+
+      - name: Decide and arm
+        env:
+          GH_TOKEN: ${{ steps.apptoken.outputs.token || github.token }}
+          PR: ${{ github.event.pull_request.html_url }}
+          BASE: ${{ github.event.pull_request.base.ref }}
+          UPDATE_TYPE: ${{ steps.meta.outputs.update-type }}
+          MAINTAINER_CHANGES: ${{ steps.meta.outputs.maintainer-changes }}
+          DEPS_JSON: ${{ steps.meta.outputs.updated-dependencies-json }}
+          DEP_NAMES: ${{ steps.meta.outputs.dependency-names }}
+          LABELS: ${{ join(github.event.pull_request.labels.*.name, ',') }}
+          AUTOMERGE_ON: ${{ github.event.pull_request.auto_merge != null }}
+        run: |
+          set -euo pipefail
+
+          hold() {
+            echo "::notice::Held for a human — $1"
+            {
+              echo "### Dependabot auto-merge: held"
+              echo
+              echo "- dependencies: ${DEP_NAMES:-unknown}"
+              echo "- update type: \`${UPDATE_TYPE:-unknown}\`"
+              echo "- reason: $1"
+            } >> "$GITHUB_STEP_SUMMARY"
+            # A rebase can turn a compliant PR into a non-compliant one, so a
+            # previously armed auto-merge is withdrawn, not merely not renewed.
+            if [ "${AUTOMERGE_ON}" = "true" ]; then
+              gh pr merge --disable-auto "$PR" || true
+              echo "Withdrew the previously armed auto-merge." >> "$GITHUB_STEP_SUMMARY"
+            fi
+            exit 0
+          }
+
+          # `gh pr merge --auto` degrades to an IMMEDIATE merge when the repo
+          # setting is off or nothing is pending, so the gate is asserted rather
+          # than assumed. A repo with no gate is a HOLD, not an error, so that a
+          # repo which legitimately has none shows a held PR rather than a
+          # hard-failed check. No fleet repo is in that state today —
+          # fleet-template was the standing example until 2026-08-16, when it
+          # took the full standard and gained both a ruleset and auto-merge — so
+          # this branch is defence for a repo that does not yet exist, not a
+          # description of one that does.
+          am=$(gh api "repos/${GITHUB_REPOSITORY}" --jq '.allow_auto_merge')
+          # gh prints an API error body on stdout, so a failed read is judged by
+          # its exit status and the count must be digits. Appending a fallback
+          # to that body made `-lt` error out, which read as "gated".
+          if ! gates=$(gh api "repos/${GITHUB_REPOSITORY}/rules/branches/${BASE}" \
+            --jq '[.[] | select(.type=="required_status_checks")
+                       | .parameters.required_status_checks[].context] | length' 2>/dev/null); then
+            gates=0
+          fi
+          case "$gates" in ''|*[!0-9]*) gates=0 ;; esac
+          echo "allow_auto_merge=${am} required_status_checks=${gates}"
+          if [ "$am" != "true" ] || [ "$gates" -lt 1 ]; then
+            hold "no merge gate here (allow_auto_merge=${am}, required checks=${gates}) — arming would merge immediately"
+          fi
+
+          # Label majors before any hold can fire. A PR is often both a major
+          # and a maintainer change (pathfinder#62: typescript 7, published by
+          # microsoft1es). Holding for the maintainer reason must not cost it
+          # the label, or it never reaches this repo's deferred-majors issue.
+          if [ "$UPDATE_TYPE" = "version-update:semver-major" ]; then
+            gh pr edit "$PR" --add-label deferred-major || true
+          fi
+
+          case ",${LABELS}," in
+            *,no-automerge,*) hold "the no-automerge label is set" ;;
+          esac
+
+          # A new maintainer on an established package is the signature of the
+          # 2025 npm compromises. One boolean, highest signal per line here.
+          if [ "${MAINTAINER_CHANGES}" = "true" ]; then
+            hold "the release changed maintainers"
+          fi
+
+          # Dependabot labels bumps by literal position, so 0.9.1 -> 0.10.0
+          # arrives as "minor". Pre-1.0 packages carry no compatibility
+          # contract, so they are held even when the label says minor.
+          if printf '%s' "${DEPS_JSON:-[]}" | jq -e 'type == "array" and length > 0' >/dev/null 2>&1; then
+            zerover=$(printf '%s' "$DEPS_JSON" | jq -r '
+              [ .[]
+                | select((.prevVersion // "") | test("^v?0\\."))
+                | select( (((.updateType // "") | endswith("minor")))
+                       or (((.prevVersion // "") | test("^v?0\\.0\\.")) and ((.updateType // "") | endswith("patch"))) )
+                | .dependencyName ] | join(", ")')
+            [ -z "$zerover" ] || hold "pre-1.0 packages without a compatibility contract: ${zerover}"
+          else
+            hold "Dependabot metadata was empty or unverifiable"
+          fi
+
+          # fetch-metadata reports the HIGHEST semver change in the PR, so one
+          # major freezes its whole group. Deliberate.
+          case "$UPDATE_TYPE" in
+            version-update:semver-patch|version-update:semver-minor)
+              ;;
+            version-update:semver-major)
+              hold "major bumps are migrations — see this repo's deferred-majors issue"
+              ;;
+            *)
+              hold "unrecognised update type: ${UPDATE_TYPE:-empty}"
+              ;;
+          esac
+
+          # Arming can be REFUSED for a reason that is not a failure. GitHub
+          # will not enable auto-merge on a pull request that is already
+          # mergeable, because there is nothing left to wait for.
+          #
+          # mimic#70 (2026-09-07) hit exactly that: four required checks
+          # finished in about 75 seconds, inside the time this job needs to
+          # reach this line, and `enablePullRequestAutoMerge` answered
+          # "Pull request is in unstable status". The step exited 1 — and that
+          # failed check then kept the PR unstable, so a re-run met the
+          # identical refusal. The lane latched a green, policy-approved patch
+          # bump open permanently. Only repos fast enough to lose the race
+          # carry the defect, which is why 58 clean lane runs preceded the
+          # first sighting.
+          #
+          # The recovery reads the pull request's STATE and never the error
+          # text. An error string is a trigger to look, not a fact to act on:
+          # the sibling defect closed the same day (levelflow's FMP breaker)
+          # was a vendor sentence shared by two conditions that wanted opposite
+          # responses.
+          if ! arm_err=$(gh pr merge --squash --auto --delete-branch "$PR" 2>&1); then
+            # Mergeability is computed asynchronously, so UNKNOWN right after a
+            # refusal means "not decided yet", not "not mergeable". Treating it
+            # as the latter would hard-fail the very race this handles.
+            state=""
+            for _ in 1 2 3 4 5 6; do
+              state=$(gh pr view "$PR" --json state,mergeable \
+                --jq '"\(.state) \(.mergeable)"')
+              case "$state" in *UNKNOWN) sleep 5 ;; *) break ;; esac
+            done
+
+            case "$state" in
+              MERGED*)
+                merge_note="already merged before this job could arm it"
+                ;;
+              "OPEN MERGEABLE")
+                # Merge for real. The ruleset still decides: with zero bypass
+                # actors GitHub refuses this call outright while any required
+                # check is unmet, so this cannot land red CI. If it is refused,
+                # the command fails and errexit takes the job down with it.
+                gh pr merge --squash --delete-branch "$PR"
+                merge_note="required checks were already green, so auto-merge could not be armed — merged directly, under the same ruleset"
+                ;;
+              *)
+                echo "::error::auto-merge could not be armed and the pull request is not mergeable ($state). GitHub said: ${arm_err}"
+                exit 1
+                ;;
+            esac
+          fi
+          {
+            if [ -n "${merge_note:-}" ]; then
+              echo "### Dependabot auto-merge: merged"
+            else
+              echo "### Dependabot auto-merge: armed"
+            fi
+            echo
+            echo "- dependencies: ${DEP_NAMES:-unknown}"
+            echo "- update type: \`${UPDATE_TYPE}\`"
+            if [ -n "${merge_note:-}" ]; then
+              echo "- ${merge_note}."
+            else
+              echo "- merges when the required checks are green; the ruleset remains the gate."
+            fi
+            if [ -n "${APP_ID:-}" ]; then
+              echo "- credential: fleet auto-merge App — the merge will fire push workflows."
+            else
+              echo "- credential: GITHUB_TOKEN — the merge will NOT fire push workflows."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"

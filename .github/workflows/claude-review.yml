@@ -1,7 +1,7 @@
 name: Claude review (fleet reusable)
 
-# Called by every fleet repo's claude-review.yml. workflow_call only — this
-# never runs in this repo, preserving its documented no-CI status. The gate
+# Called by every fleet repo's claude-review.yml, and by this repo's own
+# claude-review-caller.yml, since this file holds that name here. The gate
 # job makes the whole thing activation-ready: reviews run if and only if the
 # calling repo carries CLAUDE_CODE_OAUTH_TOKEN (the owner's Max subscription
 # license); without it the review is skipped, never failed. Fork PRs never
