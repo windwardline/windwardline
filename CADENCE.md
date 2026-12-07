@@ -206,9 +206,7 @@ owner-decision items last. Its eight steps are the complete pathway named by
      comment asking for it.
      Absolute rules: it asks whether the surface is safe, not whether it moved.
    - Change detection: `guardrail-drift.sh` in `windwardline/ops` (private)
-     exits 0. It asserts the model defaults for the two file-backed clients
-     (`~/.claude/settings.json` at `"opus"`/`"high"`, `~/.codex/config.toml`
-     frontier at high) and diffs the permission sets, registered hooks, and
+     exits 0. It diffs the permission sets, registered hooks, and
      Codex project trust against the last committed snapshot. Exit 1 is an
      invariant violation or a missing baseline; 2 is drift to report. It
      catches the widening the audit cannot — a rule nobody has named as
@@ -389,6 +387,21 @@ owner-decision items last. Its eight steps are the complete pathway named by
      can drop that lock. The `cloudflare` row of FLEET.md's Ephemeral
      resource register says why the buckets differ; if a prefix-scoped lock
      turns out to outrank a catch-all lifecycle rule, record it there.
+   - Probe evidence: `renew-probe-evidence.py` in `windwardline/ops` (private)
+     exits 0, run before the two checks that read it, with the `wl-secret` line
+     in its header. Seven evidence rows record a probe rather than a look at a
+     console, and they used to expire waiting for a person. It runs each probe
+     and dates only what passed. Commit its diff; a date that never lands still
+     expires. Exit 1 a credential or control answered wrongly; 2 a probe could
+     not run. It never dates a console, inventory or UI row.
+   - Expiry health: `expiry-health.py` in `windwardline/ops` (private) exits 0,
+     run as
+     `wl-secret cloudflare-zone-admin=CLOUDFLARE_ZONE_ADMIN supabase-access-token=SUPABASE_ACCESS_TOKEN -- ./expiry-health.py`.
+     It reads every domain's registry expiry, every production certificate and
+     every Supabase project's completed backups. These were a monthly request
+     that the owner open three dashboards. Anthropic Console spend was the
+     fourth and needs no check: read 2026-12-07, the API is capped at $100 a
+     month with auto-reload off.
    - Exact service baseline: `service-baseline-check.py` in `windwardline/ops`
      (private) exits 0. It verifies that all six supported client surfaces
      expose exactly Zapier, Stripe, FMP, Vercel, GitHub, Supabase, Neon through
@@ -495,10 +508,3 @@ move on — do not re-investigate from scratch each week.
 - Dependabot alert counts per fleet repo (`gh api`), open items reported.
   Code-scanning has no data by design — the security workflows set
   `upload: never` — so don't query it.
-- Owner dashboard reminders (checks only the owner can see): Anthropic Console
-  spend and limits; Supabase backup posture; domain and certificate expiries;
-  the UI-managed clients hold the frontier model — ChatGPT's default set to
-  the frontier (not Auto), per surface: the desktop app's Chat mode and the web
-  session keep separate model and effort settings, so setting one does not set
-  the other. Check after client updates especially. (Claude and Codex are
-  file-checked in step 5 weekly; these cannot be.)
