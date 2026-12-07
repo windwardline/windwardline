@@ -94,14 +94,8 @@ jobs:
           # Without this, the review runs but posts nothing on pull_request
           # events — track_progress creates the PR comment the result lands in.
           track_progress: true
-          # Frontier models standing rule (owner-confirmed 2026-08-04): reviews
-          # run the current frontier Opus at high effort, like every other
-          # client. The tier alias resolves to the newest Opus release
-          # automatically — never pin a versioned model ID here. Effort is
-          # stated rather than inherited: the runner has no settings.json, so
-          # an unset effort silently follows whatever the pinned action's CLI
-          # defaults to, and would shift under us on an action bump.
-          claude_args: "--model opus --effort high"
+          # No claude_args: model and effort are Claude Code's own defaults
+          # (owner-ruled 2026-12-07).
           prompt: |
             Review this pull request as the fleet reviewer. Read AGENTS.md (the
             repo operating contract) and .fleet-standard/FLEET.md first, then
