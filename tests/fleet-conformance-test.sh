@@ -1411,16 +1411,16 @@ extra' ;;
   repos/windwardline/levelflow-cloud/branches/main)
     emit 200 '{"name":"main","commit":{"sha":"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"}}'
     ;;
-  repos/windwardline/craft|repos/windwardline/ops|repos/windwardline/windwardline)
+  repos/windwardline/ops|repos/windwardline/windwardline)
     repo_name=${endpoint##*/}
-    [ "$MOCK_SCENARIO" = registered_repo_missing ] && [ "$repo_name" = craft ] \
+    [ "$MOCK_SCENARIO" = registered_repo_missing ] && [ "$repo_name" = ops ] \
       && { emit 404 '{"message":"Not Found"}'; exit $?; }
     default_branch=main
     [ "$MOCK_SCENARIO" = registered_missing_default ] && [ "$repo_name" = ops ] \
       && { emit 200 '{"name":"ops","archived":false}'; exit $?; }
     emit 200 "{\"name\":\"$repo_name\",\"archived\":false,\"default_branch\":\"$default_branch\"}"
     ;;
-  repos/windwardline/craft/branches/*|repos/windwardline/ops/branches/*|repos/windwardline/windwardline/branches/*)
+  repos/windwardline/ops/branches/*|repos/windwardline/windwardline/branches/*)
     repo_and_branch=${endpoint#repos/windwardline/}
     repo_name=${repo_and_branch%%/*}
     encoded_branch=${endpoint##*/}
@@ -1588,7 +1588,6 @@ MD
 ## Held repos
 | Repo | Behind |
 |---|---|
-| `craft` | dependency-scan schedule guard; auto-merge lane reorder |
 ## Exceptions register
 | Repo | Exception |
 |---|---|
@@ -2345,7 +2344,7 @@ run_case missing-registered-default-aborts registered_missing_default 2 'ops rep
 run_case malformed-registered-branch-aborts registered_branch_malformed 2 'ops default branch snapshot.*shape'
 run_case review-prefix-in-nonreview-workflow-is-a-gate-candidate review_prefix_nonreview 1 'unrequired-job:review_/_build'
 run_case policy-registers-match-code register_mismatch 2 'Exceptions register does not match checker NO_DEPLOYMENT'
-run_case registered-repo-must-exist registered_repo_missing 2 'craft repository identity.*absent|craft.*HTTP 404'
+run_case registered-repo-must-exist registered_repo_missing 2 'ops repository identity.*absent|ops.*HTTP 404'
 run_case pin-auditor-incomplete-preserves-exit-two pin_auditor_incomplete 2 'ACTION PIN AUDIT INCOMPLETE'
 run_case media-auditor-runs-on-a-conformant-fleet valid 0 'Published media conformant'
 run_case media-auditor-drift-fails media_auditor_drift 1 'site/og.png: c2pa'
