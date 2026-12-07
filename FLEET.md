@@ -79,8 +79,12 @@ enforces it now:
   platform-injected headers. An inert `vercel.json` retained as a policy
   artifact is not operational evidence that Vercel serves the application. It
   cannot erase live evidence of alternate hosting or replace a required,
-  owner-approved stack exception.
-- `.github/workflows/ci.yml` — the repo's real gates.
+  owner-approved stack exception. The two repos in the Exceptions register deploy
+  nothing and carry none.
+- `.github/workflows/ci.yml` — the repo's real gates. **Every repository has CI,
+  existing and future, and none is exempt** (owner-ruled 2026-12-07). With it
+  come the ruleset and the auto-merge lane. A check that can read only the
+  owner's machine stays a local gate or a cadence check beside it.
 - `.github/workflows/security.yml` — Semgrep CE + Secret scan on pull requests,
   pushes, and the exact weekly cron; those jobs skip the daily trigger.
   Secret scan runs `actions/secret-scan` (this repo): gitleaks from a
@@ -226,9 +230,8 @@ enforces it now:
   a third-party `uses:` sits in an enabled github-actions lane of this repo's
   `.github/dependabot.yml`, with the same seven-day soak, so the canonical copy
   receives the bump the fleet receives. The checker derives those directories
-  from the tree and reports `template-pins:*` when one is uncovered. This repo
-  has no CI, so its Dependabot PR is merged by hand; until it is, the lane repos
-  read `differs-from-template`. Before this, the template drifted fleet-wide at
+  from the tree and reports `template-pins:*` when one is uncovered. This
+  repo's own lane lands that PR. Before this, the template drifted fleet-wide at
   each `create-github-app-token` release (2026-10-19, 2026-11-30).
   Green `semver-patch` and `semver-minor` Dependabot updates merge without a
   human; majors never merge. The lane is intended to label majors deferred and
@@ -495,7 +498,7 @@ nothing that accumulates, and it is as reviewable as any other row.
 | `anthropic` | none — API and OAuth credentials only | — |
 | `cloudflare` | **yes** — R2 objects, in two buckets. `windwardline-backups` holds scheduled daily copies under `<repo>/<dataset>/<YYYY>/<MM>/`: levelflow-cloud's minute bank and, since 2026-09-14, its Postgres dump at 13.4 MB a day. `windwardline-archives` (created 2026-09-21) holds permanent, write-once archives under `<repo>/<dataset>/`, uploaded by hand and never on a schedule | `windwardline-backups`: each writer's own remote prune (minute-bank keeps 60, postgres keeps 60), then the bucket's `expire-backups-after-365-days` lifecycle rule over every object (prefix `""`, set 2026-09-03). `windwardline-archives`: nothing, by design — no lifecycle expiry, an indefinite bucket lock, and no script that deletes from it. Each archive is proven before it is written by levelflow-cloud's `scripts/ops/push-archive-offbox.sh` — extracted in staging and `diff -rq` against the source, then uploaded with `copyto --ignore-existing` under a per-key lock, then streamed back to match md5, because under the lock a proof that failed after the upload would spend the key. Not `--immutable`: rclone checks it only when walking a directory, and `copyto` of one file replaced a different object with exit 0 (v1.75.1, 2026-09-22) — and gets a row in that repo's `docs/offbox-archives.md`. Why two buckets: `windwardline-backups` expires every object at 365 days, so the minute bank's `minute-bank-20260823.tar.zst`, spared by name from its writer's prune, still expires around 2027-09-02. One bucket, one uniform rule set — the weekly assertion is then total, and no permanent exception lives inside a bucket whose job is deletion. Whether a prefix-scoped lock rule outranks a catch-all lifecycle rule is **unverified**; the first cadence run answers it, and either answer keeps the split. The lock detects, it does not prevent: `cloudflare-r2-backup` is account-scoped R2 Storage Write and both daily writers hold it, so an account-scoped credential can drop the lock and then delete — the weekly read finds that up to seven days later. Object-scoped keys per bucket would prevent it; owner call, not taken. Nothing bounds the archive bucket's size but the uploads, and `ops/cost-ceiling-check.sh` sizes `windwardline-backups` against 8 GB alone, so account storage can pass R2's 10 GB free allowance with that check green. CADENCE step 5 asserts both buckets' rules and the archive objects weekly, and the monthly cadence streams each archive back for its md5. Workers, Durable Objects, Queues and Cron are paid-tier reachable but zero are deployed; a first Worker needs this row revisited |
 | `fmp` | none — request quota, nothing provisioned | — |
-| `github` | **yes** — Actions artifacts and logs | GitHub's own retention, 90 days by default. Free on public repos. The one private repo, `ops`, runs no workflows, so no private repo spends the account's included Actions minutes today; any private repo that gains CI needs this row revisited |
+| `github` | **yes** — Actions artifacts and logs | GitHub's own retention, 90 days by default. Free on public repos. The one private repo, `ops`, has spent the account's included Actions minutes since 2026-12-07: pull requests and a weekly scan on Linux, and macOS at ten times the rate only when `tests/macos_only.py` says a change needs it |
 | `groq` | none — per-token inference, nothing provisioned | — |
 | `levelflow` | none — an application token | — |
 | `local` | none — a local Jupyter token | — |
@@ -781,18 +784,11 @@ The closure path, and where each step stands:
    softened into a warning — the register of held exceptions exists for facts
    the owner has accepted, not for a rule nobody has got round to satisfying.
 
-   **The exceptions register does not apply to this check** (owner ruling
-   2026-08-20: "the same standard everywhere. No variations, no accommodations,
-   no weaknesses"). The register exists because some repos have no CI, and a
-   repo with no CI cannot carry a ruleset or an auto-merge lane. The working
-   method is not a CI feature: it binds an agent editing a snapshot in `ops`
-   exactly as it binds one editing an engine in `levelflow-cloud`, and the
-   standards home is the last place the standard should fail to reach. So the
-   citation, cycle, exact-pointer, and gate-enumeration pass runs over every
-   non-archived repo, in the same shape as the visibility and suppression
-   audits. It earned that on its first run: it caught this repo — the exempt
-   standards home — failing to enumerate its own
-   `fleet-credential-canary.yml`.
+   **It reaches every non-archived repo** (owner ruling 2026-08-20: "the same
+   standard everywhere. No variations, no accommodations, no weaknesses"). It
+   binds an agent editing a snapshot in `ops` exactly as it binds one editing an
+   engine in `levelflow-cloud`. Its first run caught this repo failing to
+   enumerate its own `fleet-credential-canary.yml`.
 2. `scripts/fleet-conformance.sh` requires that citation, the exact
    `CLAUDE.md` pointer, the derived cycle, and the derived delivery rules in the
    Levelflow handoff's executable §6b prompt — deterministic enforcement,
@@ -802,10 +798,7 @@ The closure path, and where each step stands:
 
 ### Branch deletion on merge (standing, 2026-09-14)
 
-Every non-archived repository deletes the head branch on merge, the exceptions
-register included. A repo with no CI still merges pull requests and still
-accumulates branches, so this is one of the rules that reaches the exempt repos
-for the same reason the CONVERGE and visibility audits do.
+Every non-archived repository deletes the head branch on merge.
 
 It exists because the standing flow does not achieve it. `gh pr merge --squash
 --auto --delete-branch` deletes the branch only when a person runs that command;
@@ -1043,7 +1036,7 @@ embed one and records which candidate tools do. The same rule opens the global
   manifest and every file still decodes.
 - **The check is `scripts/media_provenance.rb`**, pathway 1's published-media
   audit. It reads every media blob (images, video, audio, SVG) in every
-  non-archived repo, exempt repos included, at the snapshot commit the checker
+  non-archived repo at the snapshot commit the checker
   captured, and hashes the bytes back to the blob SHA before trusting them. It
   flags an embedded C2PA manifest (the JUMBF `c2pa` label every embedding
   carries, or SVG's `<c2pa:manifest>`), a remote-manifest reference
@@ -1135,51 +1128,34 @@ merely because its record exists here.
 
 | Repo | Exception | Why |
 |---|---|---|
-| `windwardline` (this repo) | No CI on its own content; PRs merge manually. Hosts the fleet reusable, this standard, and the conformance checker; those workflows serve or audit the fleet rather than gate this repo. | Meta/standards home |
-| `ops` | No CI, no ruleset; snapshots land by PR, merged manually | Private meta-layer archive (canonical standards file, agent config, hooks, memory) — holds no application code |
+| `windwardline` (this repo) | No `vercel.json` | Deploys nothing: the standard, its checker, and the workflows and actions the fleet calls |
+| `ops` | No `vercel.json` | Deploys nothing: the machine's guardrail snapshot and the checks that run over it |
 
-This register is mechanized: the conformance checker's exemption list mirrors it
-exactly, asserts that equality on every run, and checks everything else under
-the account by default. Adding an exception means amending this table and the
-checker in the same change set.
+The checker's `NO_DEPLOYMENT` mirrors this table and asserts the match on every
+run. The exception covers that one file. It ends the day the repo carries a
+`vercel.json` or its `SECURITY.md` names a production origin, and the checker
+reports `no-deployment-stale`.
 
-**Exemption premises are re-verified every run.** Every row above rests on a
-claim — "no CI" — and a blanket skip list cannot notice when that claim stops
-being true, because the skip is what stops anyone looking. `fleet-template` was
-exempted as "no CI, no ruleset, placeholders by design", then grew `ci.yml`,
-`security.yml` and a review lane. It ran 61 pull_request builds and merged eight
-PRs through no gate at all while the checker stayed silent, and its review lane
-had been failing on a stale token since 2026-08-11 with nothing to catch it. It
-was unexempted on 2026-08-16 and now carries the full standard.
+Until 2026-12-07 these rows read "no CI". That exempted the two repos whose
+merges reach furthest: this one's review workflow runs everywhere the moment it
+lands, and `ops` guards the credentials and the backups. Both already had suites;
+nothing ran them before a merge. The first run here on a clean machine found two
+bootstrap checks that passed when their search tool was not installed.
+`fleet-template` had been exempt the same way, and merged eight PRs through no
+gate, until 2026-08-16.
 
-The standing auto-merge rule admits no exceptions for repos with CI, so an
-exempt repo that has CI is not an exception — it is an unapplied rule. The
-checker enumerates every current default-branch workflow and reads its trigger;
-any live `pull_request` or `pull_request_target` trigger invalidates the premise.
-A filename such as `ci.yml` and a historical run do not: neither proves that CI
-runs on the repository now.
-
-**Exemption never covered vulnerability alerts.** These rows are exempt from the
-ruleset and auto-merge — gates that need CI to mean anything. Dependabot alerts
-gate nothing and cost nothing, so nothing about being exempt argues for having
-them off. All three currently report alerts disabled, and on 2026-08-24 that was
-correct: none carries a dependency manifest, so the alerts would scan nothing.
-
-That is a fact about what these repos contain today, not a property of being
-exempt, and it is precisely the kind of claim that goes stale without announcing
-itself — the day one grows a `package.json`, its advisories go unreported and the
-disabled setting still reads as deliberate. The checker therefore re-derives this
-premise too: any exempt repo carrying a dependency manifest with alerts off is
-drift, reported per repo and named for what it is.
+Two differences of form, neither an exemption. In this repo
+`claude-review.yml` is the reusable itself, so the caller is
+`claude-review-caller.yml` and calls it by local path: a pull request that edits
+the reusable is reviewed by its own edit. `ops` is private and pays for minutes,
+so its CI runs on pull requests only, and on macOS only when a change touches a
+script that runs nowhere else.
 
 ## Enforcement and reporting pathways
 
 1. **`scripts/fleet-conformance.sh`** (this repo) — deterministic checker. It
    derives the account through paginated REST: every non-archived repo,
-   templates included. The exceptions register is removed from the main CI and
-   application-shape loop; citation, cycle, pointer, gate-enumeration,
-   visibility, suppression, dependency-scan, action-pin, and published-media
-   audits still sweep the full account. `fleet-template` can no longer disappear because GitHub
+   templates included, with no repo exempt from CI. `fleet-template` can no longer disappear because GitHub
    marks it `isTemplate`. A new repo is in scope the moment it exists.
    Every read preserves HTTP status: exact 404 means absence only for an
    optional resource; 403, 429, 500, transport failure, malformed JSON/base64,
@@ -1217,8 +1193,8 @@ drift, reported per repo and named for what it is.
    nonfuture stack waivers outside code fences and HTML comments; asserts the exception, private, and
    held tables against the checker's executable populations; compares every
    auto-merge lane and scratch-clone helper to their canonical blobs at this
-   repo's captured default-branch commit; and re-derives whether any exempt repo
-   now carries a dependency manifest that requires vulnerability alerts.
+   repo's captured default-branch commit; and reports a registered
+   no-deployment repo that has started to deploy.
 
    It checks the OSV remediation sweeper, which shares the checker's lockfile
    recognition in `scripts/lib/lockfiles.jq`. Test fixtures here carry a
@@ -1234,7 +1210,7 @@ drift, reported per repo and named for what it is.
    It then passes the same immutable repo-to-SHA snapshot to
    `scripts/verify-action-pins.sh`, which resolves every third-party action pin
    against the tags its SHA really carries, dereferencing annotated tags. That
-   sweep covers the exempted repos too, because this repo's own review lane held
+   sweep covers every repo, because this repo's own review lane held
    one of the two original rot cases, and because `fleet-template` is how a bad
    comment would reach every repo created after it. It prints a per-repo table
    and exits 1 on drift. If the sibling pin auditor or any required read cannot

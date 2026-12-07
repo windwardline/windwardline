@@ -990,6 +990,54 @@ case "$endpoint" in
   repos/windwardline/fixture2) endpoint='repos/windwardline/fixture' ;;
 esac
 
+# meta_* scenarios put the standards home and ops in the account. Their files
+# come from the checkout under test; their settings, rulesets, runs and secrets
+# are the conformant fixture's. A file the checkout lacks is a 404.
+serve_file() {
+  local path="$1" body
+  [ -f "$MOCK_CHECKOUT/$path" ] || { emit 404 '{"message":"Not Found"}'; return; }
+  body=$(sed -E 's#(windwardline/windwardline/actions/verify-action-pins@)[0-9a-f]{40}#\1aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa#' \
+    "$MOCK_CHECKOUT/$path" | base64 | tr -d '\n')
+  emit 200 "{\"sha\":\"$(git hash-object "$MOCK_CHECKOUT/$path")\",\"content\":\"$body\"}"
+}
+meta=''
+case "$MOCK_SCENARIO:$endpoint" in
+  meta_*:repos/windwardline/ops|meta_*:repos/windwardline/ops/*) meta=ops ;;
+  meta_*:repos/windwardline/windwardline|meta_*:repos/windwardline/windwardline/*) meta=windwardline ;;
+esac
+if [ -n "$meta" ]; then
+  rest=${endpoint#repos/windwardline/"$meta"}
+  rest=${rest#/}
+  path=${rest#contents/}
+  path=${path%%\?*}
+  case "$MOCK_SCENARIO:$meta:$rest" in
+    meta_ops_no_ci:ops:contents/.github/workflows/ci.yml*|meta_home_caller_missing:windwardline:contents/.github/workflows/claude-review-caller.yml*)
+      emit 404 '{"message":"Not Found"}'; exit $? ;;
+    meta_ops_no_ruleset:ops:rulesets*) emit 200 '[]'; exit $? ;;
+    meta_ops_alerts_off:ops:vulnerability-alerts) emit 404 '{"message":"Not Found"}'; exit $? ;;
+    meta_ops_vercel:ops:contents/vercel.json*) emit 200 "$(content_json "$(MOCK_SCENARIO=valid vercel_body)")"; exit $? ;;
+    meta_ops_origin:ops:contents/SECURITY.md*) emit 200 "$(content_json 'The deployment at https://ops.example.com')"; exit $? ;;
+    meta_home_caller_drift:windwardline:contents/.github/workflows/claude-review-caller.yml*)
+      emit 200 '{"sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","content":"WA=="}'; exit $? ;;
+  esac
+  case "$meta:$rest" in
+    *:) emit 200 "{\"name\":\"$meta\",\"archived\":false,\"default_branch\":\"main\",\"allow_auto_merge\":true,\"delete_branch_on_merge\":true}"; exit $? ;;
+    *:branches/*|windwardline:contents/templates/*|windwardline:contents/FLEET.md*|windwardline:git/trees/aaaa*|windwardline:git/blobs/5555*|windwardline:git/blobs/6666*|windwardline:contents/.github/workflows/fleet-osv-remediation.yml*|windwardline:actions/workflows/fleet-osv-remediation.yml/*|ops:contents/credentials.tsv*) ;;
+    *:git/trees/*)
+      skip='^$'
+      [ "$meta" = windwardline ] || skip='/fleet-|-caller[.]yml$'
+      workflows=$(cd "$MOCK_CHECKOUT" && printf '%s\n' .github/workflows/*.yml | grep -vE "$skip" \
+        | jq -Rnc '[inputs | {path: ., type: "blob"}]')
+      [ "$meta" = ops ] || workflows=$(printf '%s' "$workflows" | jq -c '. + [{"path":"templates/dependabot-auto-merge.yml","type":"blob","sha":"5555555555555555555555555555555555555555"},{"path":"templates/steps/ci-declared-gates-step.yml","type":"blob","sha":"6666666666666666666666666666666666666666"}]')
+      emit 200 "{\"sha\":\"dddddddddddddddddddddddddddddddddddddddd\",\"truncated\":false,\"tree\":$workflows}"; exit $? ;;
+    ops:contents/.github/dependabot.yml*)
+      emit 200 "$(content_json "$(grep -vE '^ +- /templates$' "$MOCK_CHECKOUT/.github/dependabot.yml")")"; exit $? ;;
+    ops:contents/.github/workflows/claude-review.yml*) serve_file templates/claude-review.yml; exit $? ;;
+    *:contents/*) serve_file "$path"; exit $? ;;
+    *) endpoint="repos/windwardline/fixture/$rest"; MOCK_SCENARIO=valid ;;
+  esac
+fi
+
 local_sha=$(git hash-object "$MOCK_SUBJECT/templates/dependabot-auto-merge.yml")
 canonical_sha=$local_sha
 [ "$MOCK_SCENARIO" = remote_template ] && canonical_sha=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
@@ -1014,7 +1062,9 @@ case "$endpoint" in
       [ "$MOCK_SCENARIO" = template_repo ] && template=true
       visibility=public
       [ "$MOCK_SCENARIO" = internal_visibility ] && visibility=internal
-      if [ "$MOCK_SCENARIO" = two_repos ]; then
+      if [ "${MOCK_SCENARIO#meta_}" != "$MOCK_SCENARIO" ]; then
+        emit 200 '[{"name":"fixture","archived":false,"is_template":false,"visibility":"public","default_branch":"main","owner":{"login":"windwardline"}},{"name":"ops","archived":false,"is_template":false,"visibility":"private","default_branch":"main","owner":{"login":"windwardline"}},{"name":"windwardline","archived":false,"is_template":false,"visibility":"public","default_branch":"main","owner":{"login":"windwardline"}}]'
+      elif [ "$MOCK_SCENARIO" = two_repos ]; then
         emit 200 '[{"name":"fixture","archived":false,"is_template":false,"visibility":"public","default_branch":"main","owner":{"login":"windwardline"}},{"name":"fixture2","archived":false,"is_template":false,"visibility":"public","default_branch":"main","owner":{"login":"windwardline"}}]'
       else
         emit 200 "[{\"name\":\"fixture\",\"archived\":false,\"is_template\":$template,\"visibility\":\"$visibility\",\"default_branch\":\"main\",\"owner\":{\"login\":\"windwardline\"}}]"
@@ -1163,6 +1213,7 @@ extra' ;;
     emit 200 "$(content_json "$claude")"
     ;;
   repos/windwardline/fixture/contents/vercel.json*|repos/windwardline/fixture/contents/apps/web/vercel.json*)
+    [ "$MOCK_SCENARIO" = vercel_missing ] && { emit 404 '{"message":"Not Found"}'; exit $?; }
     emit 200 "$(content_json "$(vercel_body)")"
     ;;
   repos/windwardline/fixture/contents/package.json*)
@@ -1365,11 +1416,8 @@ extra' ;;
     [ "$MOCK_SCENARIO" = registered_repo_missing ] && [ "$repo_name" = craft ] \
       && { emit 404 '{"message":"Not Found"}'; exit $?; }
     default_branch=main
-    if [ "$repo_name" = ops ]; then
-      [ "$MOCK_SCENARIO" = exempt_non_main_default ] && default_branch=trunk
-      [ "$MOCK_SCENARIO" = exempt_slash_default ] && default_branch=release/trunk
-      [ "$MOCK_SCENARIO" = exempt_missing_default ] && { emit 200 '{"name":"ops","archived":false}'; exit $?; }
-    fi
+    [ "$MOCK_SCENARIO" = registered_missing_default ] && [ "$repo_name" = ops ] \
+      && { emit 200 '{"name":"ops","archived":false}'; exit $?; }
     emit 200 "{\"name\":\"$repo_name\",\"archived\":false,\"default_branch\":\"$default_branch\"}"
     ;;
   repos/windwardline/craft/branches/*|repos/windwardline/ops/branches/*|repos/windwardline/windwardline/branches/*)
@@ -1377,20 +1425,12 @@ extra' ;;
     repo_name=${repo_and_branch%%/*}
     encoded_branch=${endpoint##*/}
     branch_name=$encoded_branch
-    [ "$encoded_branch" = release%2Ftrunk ] && branch_name=release/trunk
-    [ "$MOCK_SCENARIO" = exempt_branch_malformed ] && [ "$repo_name" = ops ] \
+    [ "$MOCK_SCENARIO" = registered_branch_malformed ] && [ "$repo_name" = ops ] \
       && { emit 200 "{\"name\":\"$branch_name\",\"commit\":{\"sha\":\"short\"}}"; exit $?; }
     emit 200 "{\"name\":\"$branch_name\",\"commit\":{\"sha\":\"dddddddddddddddddddddddddddddddddddddddd\"}}"
     ;;
   repos/windwardline/ops/git/trees/dddddddddddddddddddddddddddddddddddddddd\?recursive=1)
-    case "$MOCK_SCENARIO" in
-      alert_premise_disabled|alert_premise_enabled|alert_premise_refused)
-        tree='[{"path":"package.json","type":"blob"}]' ;;
-      exempt_live_pr_workflow|exempt_block_sequence|exempt_indentless_sequence|exempt_spaced_on|exempt_explicit_on|exempt_tagged_on|exempt_escaped_on|exempt_tab_on|exempt_nested_token|exempt_non_main_default|exempt_slash_default)
-        tree='[{"path":".github/workflows/docs.yml","type":"blob"}]' ;;
-      exempt_filename_only) tree='[{"path":".github/workflows/ci.yml","type":"blob"}]' ;;
-      *) tree='[]' ;;
-    esac
+    tree='[]'
     emit 200 "{\"sha\":\"dddddddddddddddddddddddddddddddddddddddd\",\"truncated\":false,\"tree\":$tree}"
     ;;
   repos/windwardline/windwardline/git/trees/dddddddddddddddddddddddddddddddddddddddd\?recursive=1)
@@ -1436,88 +1476,6 @@ updates:
     cooldown:
       default-days: 7')" ;;
     esac
-    ;;
-  repos/windwardline/ops/contents/.github/workflows\?ref=dddddddddddddddddddddddddddddddddddddddd)
-    case "$MOCK_SCENARIO" in
-      exempt_live_pr_workflow|exempt_block_sequence|exempt_indentless_sequence|exempt_spaced_on|exempt_explicit_on|exempt_tagged_on|exempt_escaped_on|exempt_tab_on|exempt_nested_token|exempt_non_main_default|exempt_slash_default) emit 200 '[{"name":"docs.yml"}]' ;;
-      exempt_filename_only) emit 200 '[{"name":"ci.yml"}]' ;;
-      *) emit 404 '{"message":"Not Found"}' ;;
-    esac
-    ;;
-  repos/windwardline/ops/contents/.github/workflows/docs.yml*)
-    if [ "$MOCK_SCENARIO" = exempt_nested_token ]; then
-      emit 200 "$(content_json 'name: Docs
-on:
-  workflow_dispatch:
-    inputs:
-      note:
-        description: pull_request
-jobs: {}')"
-    elif [ "$MOCK_SCENARIO" = exempt_indentless_sequence ]; then
-      emit 200 "$(content_json 'name: Docs
-on:
-- pull_request
-jobs: {}')"
-    elif [ "$MOCK_SCENARIO" = exempt_spaced_on ]; then
-      emit 200 "$(content_json 'name: Docs
-on :
-  pull_request:
-jobs: {}')"
-    elif [ "$MOCK_SCENARIO" = exempt_explicit_on ]; then
-      emit 200 "$(content_json 'name: Docs
-? on
-:
-  pull_request:
-jobs: {}')"
-    elif [ "$MOCK_SCENARIO" = exempt_tagged_on ]; then
-      emit 200 "$(content_json 'name: Docs
-!!str on:
-  pull_request:
-jobs: {}')"
-    elif [ "$MOCK_SCENARIO" = exempt_escaped_on ]; then
-      emit 200 "$(content_json 'name: Docs
-"o\u006e":
-  pull_request:
-jobs: {}')"
-    elif [ "$MOCK_SCENARIO" = exempt_tab_on ]; then
-      emit 200 "$(content_json "name: Docs
-on\t:
-  pull_request:
-jobs: {}")"
-    elif [ "$MOCK_SCENARIO" = exempt_block_sequence ]; then
-      emit 200 "$(content_json 'name: Docs
-on:
-  - pull_request
-jobs: {}')"
-    else
-      emit 200 "$(content_json 'name: Docs
-on:
-  pull_request:
-jobs: {}')"
-    fi
-    ;;
-  repos/windwardline/ops/contents/.github/workflows/ci.yml*)
-    if [ "$MOCK_SCENARIO" = exempt_filename_only ]; then
-      emit 200 "$(content_json 'name: Archive
-on:
-  push:
-jobs: {}')"
-    else
-      emit 404 '{"message":"Not Found"}'
-    fi
-    ;;
-  repos/windwardline/windwardline/contents/.github/workflows\?ref=dddddddddddddddddddddddddddddddddddddddd)
-    emit 404 '{"message":"Not Found"}'
-    ;;
-  repos/windwardline/ops/vulnerability-alerts)
-    case "$MOCK_SCENARIO" in
-      alert_premise_enabled) emit 204 '' ;;
-      alert_premise_refused) emit 403 '{"message":"Forbidden"}' ;;
-      *) emit 404 '{"message":"Not Found"}' ;;
-    esac
-    ;;
-  repos/windwardline/*/actions/runs\?event=pull_request*)
-    if [ "$MOCK_SCENARIO" = exempt_historical_runs ]; then emit 200 '{"total_count":7,"workflow_runs":[]}'; else emit 200 '{"total_count":0,"workflow_runs":[]}'; fi
     ;;
   repos/windwardline/*/contents/.github/workflows/ci.yml*|repos/windwardline/*/contents/.github/workflows/security.yml*)
     emit 404 '{"message":"Not Found"}'
@@ -1634,13 +1592,13 @@ MD
 ## Exceptions register
 | Repo | Exception |
 |---|---|
-| `windwardline` | No CI |
+| `windwardline` | No deployment |
 MD
   # The Exceptions register's conditional row must close BEFORE the next heading
   # opens, or it lands in the wrong section and every register comparison fails.
   if [ "$1" != register_mismatch ]; then
     cat <<'MD'
-| `ops` | No CI |
+| `ops` | No deployment |
 MD
   fi
   cat <<'MD'
@@ -1663,7 +1621,7 @@ CASE_FILTER=${CASE_FILTER:-}
 
 run_with_timeout() {
   ruby -rtimeout -e '
-    seconds = Integer(ENV.fetch("FLEET_TEST_TIMEOUT", "20"))
+    seconds = Integer(ENV.fetch("FLEET_TEST_TIMEOUT", "90"))
     pid = Process.spawn(*ARGV, pgroup: true)
     status = nil
     begin
@@ -1684,11 +1642,27 @@ run_with_timeout() {
   ' "$@"
 }
 
+# run_case queues a case; collect_cases prints results in order. Each case is one
+# independent run of the checker, so they go JOBS at a time, gated by tokens in a
+# pipe because bash 3.2 has no `wait -n`. A case that leaves no result failed.
+JOBS=${FLEET_TEST_JOBS:-$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)}
+QUEUED=""
+mkfifo "$TMP/slots"
+exec 9<>"$TMP/slots"
+for ((slot = 0; slot < JOBS; slot++)); do printf '.' >&9; done
+
 run_case() {
-  name=$1
   if [ -n "$CASE_FILTER" ]; then
-    case "$name" in *"$CASE_FILTER"*) ;; *) return ;; esac
+    case "$1" in *"$CASE_FILTER"*) ;; *) return ;; esac
   fi
+  case " $QUEUED " in *" $1 "*) printf 'duplicate case name: %s\n' "$1" >&2; exit 2 ;; esac
+  QUEUED="$QUEUED $1"
+  IFS= read -r -n 1 -u 9 _
+  { run_case_now "$@" >"$TMP/partial-$1" 2>&1; mv "$TMP/partial-$1" "$TMP/result-$1"; printf '.' >&9; } &
+}
+
+run_case_now() {
+  name=$1
   scenario=$2
   expected_rc=$3
   pattern=$4
@@ -1697,18 +1671,34 @@ run_case() {
   PATH="$TMP/bin:$PATH" \
     MOCK_SCENARIO="$scenario" \
     MOCK_LOG="$TMP/log-$name" \
-    MOCK_SUBJECT="$TMP/subject" \
+    MOCK_SUBJECT="$TMP/subject" MOCK_CHECKOUT="$ROOT" \
     FLEET_MD_LOCAL="$TMP/standard-$name.md" \
     run_with_timeout bash "$TMP/subject/scripts/fleet-conformance.sh" >"$TMP/out-$name" 2>&1
   rc=$?
   if [ "$rc" -eq "$expected_rc" ] && grep -qE "$pattern" "$TMP/out-$name"; then
     printf 'ok - %s\n' "$name"
-    passes=$((passes + 1))
   else
     printf 'not ok - %s (expected rc=%s /%s/, got rc=%s)\n' "$name" "$expected_rc" "$pattern" "$rc"
     sed -n '1,100p' "$TMP/out-$name" | sed 's/^/  /'
-    failures=$((failures + 1))
   fi
+}
+
+collect_cases() {
+  local queued
+  wait
+  for queued in $QUEUED; do
+    if [ -s "$TMP/result-$queued" ]; then
+      cat "$TMP/result-$queued"
+    else
+      printf 'not ok - %s (left no result)\n' "$queued"
+    fi
+    if [ -s "$TMP/result-$queued" ] && [ "$(head -1 "$TMP/result-$queued")" = "ok - $queued" ]; then
+      passes=$((passes + 1))
+    else
+      failures=$((failures + 1))
+    fi
+  done
+  QUEUED=""
 }
 
 run_locale_independence_case() {
@@ -1729,7 +1719,7 @@ run_locale_independence_case() {
     PATH="$TMP/bin:$PATH" \
     MOCK_SCENARIO=security_origin_non_ascii \
     MOCK_LOG="$TMP/log-$name" \
-    MOCK_SUBJECT="$TMP/subject" \
+    MOCK_SUBJECT="$TMP/subject" MOCK_CHECKOUT="$ROOT" \
     FLEET_MD_LOCAL="$TMP/standard-$name.md" \
     run_with_timeout bash "$TMP/subject/scripts/fleet-conformance.sh"
   ) >"$TMP/out-$name" 2>&1
@@ -1753,7 +1743,7 @@ run_no_graphql_case() {
   PATH="$TMP/bin:$PATH" \
     MOCK_SCENARIO=valid \
     MOCK_LOG="$TMP/log-$name" \
-    MOCK_SUBJECT="$TMP/subject" \
+    MOCK_SUBJECT="$TMP/subject" MOCK_CHECKOUT="$ROOT" \
     FLEET_MD_LOCAL="$TMP/standard-$name.md" \
     bash "$TMP/subject/scripts/fleet-conformance.sh" >"$TMP/out-$name" 2>&1
   rc=$?
@@ -1775,7 +1765,7 @@ run_snapshot_case() {
   PATH="$TMP/bin:$PATH" \
     MOCK_SCENARIO=valid \
     MOCK_LOG="$TMP/log-$name" \
-    MOCK_SUBJECT="$TMP/subject" \
+    MOCK_SUBJECT="$TMP/subject" MOCK_CHECKOUT="$ROOT" \
     FLEET_MD_LOCAL="$TMP/standard-$name.md" \
     run_with_timeout bash "$TMP/subject/scripts/fleet-conformance.sh" >"$TMP/out-$name" 2>&1
   rc=$?
@@ -1809,7 +1799,7 @@ run_template_universal_case() {
   PATH="$TMP/bin:$PATH" \
     MOCK_SCENARIO=template_repo \
     MOCK_LOG="$TMP/log-$name" \
-    MOCK_SUBJECT="$TMP/subject" \
+    MOCK_SUBJECT="$TMP/subject" MOCK_CHECKOUT="$ROOT" \
     FLEET_MD_LOCAL="$TMP/standard-$name.md" \
     bash "$TMP/subject/scripts/fleet-conformance.sh" >"$TMP/out-$name" 2>&1
   rc=$?
@@ -2339,26 +2329,22 @@ run_case required-context-must-be-actions-job external_required_context 1 'requi
 run_case headers-live-is-never-a-pr-required-context headers_required_context 1 'ruleset-forbids:Headers_live'
 run_case skipped-job-name-proves-membership skipped_required_context 0 'Fleet conformant'
 run_case headers-must-share-catchall-route split_header_routes 1 'vercel-catchall-routes|vercel-headers-catchall'
-run_case live-pr-workflow-invalidates-exemption exempt_live_pr_workflow 1 'exemption-stale:.*docs.yml'
-run_case block-sequence-pr-invalidates-exemption exempt_block_sequence 1 'exemption-stale:.*docs.yml'
-run_case indentless-block-sequence-pr-invalidates-exemption exempt_indentless_sequence 1 'exemption-stale:.*docs.yml'
-run_case spaced-on-key-pr-invalidates-exemption exempt_spaced_on 1 'exemption-stale:.*docs.yml'
-run_case explicit-on-key-invalidates-exemption exempt_explicit_on 1 'exemption-stale:.*docs.yml'
-run_case tagged-on-key-invalidates-exemption exempt_tagged_on 1 'exemption-stale:.*docs.yml'
-run_case escaped-on-key-invalidates-exemption exempt_escaped_on 1 'exemption-stale:.*docs.yml'
-run_case tabbed-on-key-is-not-a-trigger exempt_tab_on 0 'Fleet conformant'
-run_case non-main-default-is-audited exempt_non_main_default 1 'exemption-stale:.*docs.yml'
-run_case slash-default-is-audited exempt_slash_default 1 'exemption-stale:.*docs.yml'
-run_case missing-exempt-default-aborts exempt_missing_default 2 'ops repository identity.*shape|default_branch'
-run_case malformed-exempt-branch-aborts exempt_branch_malformed 2 'ops default branch snapshot.*shape'
-run_case exempt-manifest-needs-alerts alert_premise_disabled 1 'alert-premise-stale: carries package.json'
-run_case exempt-manifest-with-alerts-passes alert_premise_enabled 0 'all 1 exempt repo\(s\) with a manifest have alerts on'
-run_case exempt-alert-refusal-is-incomplete alert_premise_refused 2 'vulnerability-alert premise.*HTTP 403|refused'
-run_case ci-filename-alone-does-not-invalidate exempt_filename_only 0 'Fleet conformant'
-run_case historical-runs-do-not-invalidate exempt_historical_runs 0 'Fleet conformant'
-run_case nested-pr-token-does-not-invalidate-exemption exempt_nested_token 0 'Fleet conformant'
+# The standards home and ops carry the same CI as everyone. The home's own files
+# are served from this checkout, so the suite proves this repo, not a fixture.
+run_case standards-home-meets-the-standard meta_valid 0 'windwardline +✓'
+run_case ops-meets-the-standard meta_valid 0 'ops +✓'
+run_case no-repo-is-exempt-from-ci meta_ops_no_ci 1 'ops +.*missing:.github/workflows/ci.yml'
+run_case no-repo-is-exempt-from-the-ruleset meta_ops_no_ruleset 1 'ops +.*ruleset:missing'
+run_case no-repo-is-exempt-from-alerts meta_ops_alerts_off 1 'ops +.*dependabot-alerts:off'
+run_case a-deploying-repo-loses-its-exception meta_ops_vercel 1 'ops +.*no-deployment-stale:carries-vercel.json'
+run_case a-named-origin-ends-the-exception meta_ops_origin 1 'ops +.*no-deployment-stale:SECURITY.md-names-an-origin'
+run_case the-home-review-caller-is-locked meta_home_caller_drift 1 'windwardline +.*review-caller:differs-from-template'
+run_case the-home-review-caller-is-required meta_home_caller_missing 1 'windwardline +.*missing:.github/workflows/claude-review-caller.yml'
+run_case other-repos-still-need-vercel-json vercel_missing 1 'fixture +.*missing:vercel.json'
+run_case missing-registered-default-aborts registered_missing_default 2 'ops repository identity.*shape|default_branch'
+run_case malformed-registered-branch-aborts registered_branch_malformed 2 'ops default branch snapshot.*shape'
 run_case review-prefix-in-nonreview-workflow-is-a-gate-candidate review_prefix_nonreview 1 'unrequired-job:review_/_build'
-run_case policy-registers-match-code register_mismatch 2 'Exceptions register does not match checker EXEMPT'
+run_case policy-registers-match-code register_mismatch 2 'Exceptions register does not match checker NO_DEPLOYMENT'
 run_case registered-repo-must-exist registered_repo_missing 2 'craft repository identity.*absent|craft.*HTTP 404'
 run_case pin-auditor-incomplete-preserves-exit-two pin_auditor_incomplete 2 'ACTION PIN AUDIT INCOMPLETE'
 run_case media-auditor-runs-on-a-conformant-fleet valid 0 'Published media conformant'
@@ -2380,7 +2366,7 @@ run_register_matches_document_case() {
     case "$name" in *"$CASE_FILTER"*) ;; *) return ;; esac
   fi
   mismatch=''
-  for pair in 'EXEMPT:## Exceptions register' 'PRIVATE_BY_DESIGN:## Repository visibility'; do
+  for pair in 'NO_DEPLOYMENT:## Exceptions register' 'PRIVATE_BY_DESIGN:## Repository visibility'; do
     var=${pair%%:*}
     heading=${pair#*:}
     doc_set=$(awk -v heading="$heading" '
@@ -2448,5 +2434,6 @@ if [ -z "$CASE_FILTER" ]; then
   run_pin_auditor_git_tree_case
 fi
 
+collect_cases
 printf '%s passed; %s failed\n' "$passes" "$failures"
 [ "$failures" -eq 0 ]

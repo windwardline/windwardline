@@ -103,14 +103,13 @@ owner-decision items last. Its eight steps are the complete pathway named by
    this repo) leg by leg in each step summary; any leg whose outcome is
    `error: ...` is a finding, whatever the run concluded.
 3. **Open-issue and open-PR sweep** — enumerate open issues across every
-   non-archived repository under the account, templates and checker exceptions
-   included. Automated alert issues
+   non-archived repository under the account, templates included. Automated alert issues
    (`production-alert.yml` and kin) are acted on, not just counted: an
    alert nobody sweeps is a log line — pathfinder#15 sat unread 16 days
    before the first cadence run closed it.
    Then open PRs across that same derived population and flag anything older
-   than seven days. Re-derive which repos have no CI on each run; they are the
-   structural accumulators because `--squash --auto` cannot land their work.
+   than seven days. Every repo has CI and auto-merge since
+   2026-12-07, so an open PR is red, held or never armed; say which.
    Nothing else watches that gap: run three found the guardrail-drift pair
    stalled since 2026-08-08 while the daily log recorded it as shipped.
    Authored is not landed — a `.remember/` daily saying work is done is not
@@ -120,16 +119,15 @@ owner-decision items last. Its eight steps are the complete pathway named by
    deliberately parked drafts (craft#5, the Lighthouse gate held until two
    studies clear 95) from stalled work. Report PRs examined alongside
    stalled found, so a clean sweep is visibly "looked at N, found 0".
-   **Dependabot PRs changed shape on 2026-08-11.** In every CI-bearing,
-   non-exempt repo, green patch and minor updates now land themselves, so an
+   **Dependabot PRs changed shape on 2026-08-11.** In every
+   repo, green patch and minor updates now land themselves, so an
    open Dependabot PR is no longer a backlog item — it is a **hold**, and the
    hold is the finding. Read the
    auto-merge run's step summary for the reason: a maintainer change on the
    released package, a pre-1.0 version, a major (labelled `deferred-major`),
    an unrecognised update type, or the `no-automerge` label. A maintainer
    change in particular is the signature the lane exists to stop at, so it is
-   read the week it appears, not counted. Every CI-bearing repo outside the
-   exceptions register is in the lane. Levelflow-cloud joined when the GitHub
+   read the week it appears, not counted. Every repo is in the lane. Levelflow-cloud joined when the GitHub
    App landed the same evening. Run six's nine-PR pile-up is what closed this
    gap — none of them was stale enough to trip the seven-day flag.
    **A repaired credential does not retroactively unblock the PRs held behind
