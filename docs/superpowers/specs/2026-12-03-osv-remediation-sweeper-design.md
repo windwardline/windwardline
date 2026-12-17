@@ -216,7 +216,8 @@ These were settled by the designer, not the owner. Each can be overruled.
   declares neither errors. Beyond "only lockfiles changed", the diff check
   parses both lockfiles: `lockfileVersion` must not change, and every changed
   package entry must be a named package, a dependency it newly pulls in, in
-  npm an existing dependency whose declared range it raised, or an existing
+  npm an existing dependency whose declared range it raised (at the location
+  npm resolves from it, and never through a newly added parent), or an existing
   entry whose only change is its edge to a named package. A pnpm snapshot
   records its dependencies' resolved versions, so a transitive fix rewrites
   its parent (pathfinder's minimatch run, 2026-12-05). A raised range is a

@@ -166,6 +166,26 @@ class OsvLockfileDiffTest < Minitest::Test
     assert_offends run_diff("npm", NPM_BEFORE, lock, "cross-spawn"), "node_modules/ms", "node_modules/path-key"
   end
 
+  # The raised edge resolves to the parent's own nested copy, so a same-named
+  # copy elsewhere in the tree is not the one it loads and still offends.
+  def test_npm_raised_range_admits_only_the_location_the_parent_loads
+    lock = npm_range_raised
+    lock["packages"]["node_modules/cross-spawn/node_modules/path-key"] = lock["packages"].delete("node_modules/path-key")
+    before = JSON.parse(JSON.generate(NPM_BEFORE))
+    before["packages"]["node_modules/other/node_modules/path-key"] = before["packages"]["node_modules/path-key"]
+    lock["packages"]["node_modules/other/node_modules/path-key"] =
+      {"version" => "3.1.3", "resolved" => "https://registry.npmjs.org/path-key/-/path-key-3.1.3.tgz", "integrity" => "sha512-i"}
+    assert_offends run_diff("npm", before, lock, "cross-spawn"), "node_modules/other/node_modules/path-key"
+  end
+
+  # A newly added parent has no earlier range, so it raised nothing.
+  def test_npm_added_parent_does_not_admit_an_existing_entry
+    lock = npm_after
+    lock["packages"]["node_modules/which"]["dependencies"]["ms"] = "^2.1.4"
+    lock["packages"]["node_modules/ms"] = {"version" => "2.1.4", "resolved" => "https://registry.npmjs.org/ms/-/ms-2.1.4.tgz", "integrity" => "sha512-h"}
+    assert_offends run_diff("npm", NPM_BEFORE, lock, "cross-spawn"), "node_modules/ms"
+  end
+
   # Mutation: if any edge of an admitted parent admitted its target, a package
   # the named one merely still depends on could move freely (the path-key case
   # above). Confirm the mutation landed before its result counts.
