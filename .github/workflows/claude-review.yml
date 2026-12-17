@@ -4,7 +4,8 @@ name: Claude review (fleet reusable)
 # claude-review-caller.yml, since this file holds that name here. The gate
 # job makes the whole thing activation-ready: reviews run if and only if the
 # calling repo carries CLAUDE_CODE_OAUTH_TOKEN (the owner's Max subscription
-# license); without it the review is skipped, never failed. Fork PRs never
+# license) and a human opened the PR; otherwise the review is skipped, never
+# failed. Fork PRs never
 # receive secrets, so they skip by security design.
 #
 # API-key billing is fully retired (2026-08-09): the Console key is revoked,
@@ -40,22 +41,39 @@ jobs:
     timeout-minutes: 2
     outputs:
       cred: ${{ steps.k.outputs.cred }}
+      review: ${{ steps.k.outputs.review }}
     steps:
+      # claude-code-action refuses any non-human actor not on allowed_bots, so
+      # a bot-authored PR (the OSV sweeper's windward-line-automerge[bot],
+      # Dependabot) failed there on every run (craft#98, #99, 2026-12-16).
+      # Those PRs are lockfile-only and gated by CI and the dependency scan,
+      # so they skip here with a reason; only a human author is reviewed.
       - id: k
         env:
           OAUTH: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          AUTHOR: ${{ github.event.pull_request.user.login }}
+          AUTHOR_TYPE: ${{ github.event.pull_request.user.type }}
         run: |
           if [ -n "$OAUTH" ]; then
             cred=oauth
           else
             cred=none
           fi
+          if [ "$cred" = none ]; then
+            review=no reason="no CLAUDE_CODE_OAUTH_TOKEN"
+          elif [ "$AUTHOR_TYPE" = "User" ]; then
+            review=yes reason="human author $AUTHOR"
+          else
+            review=no reason="author $AUTHOR is type '${AUTHOR_TYPE:-unknown}', not a human"
+          fi
           echo "cred=$cred" >> "$GITHUB_OUTPUT"
+          echo "review=$review" >> "$GITHUB_OUTPUT"
           echo "Review credential: $cred"
+          echo "Review: $review ($reason)"
 
   review:
     needs: gate
-    if: needs.gate.outputs.cred != 'none'
+    if: needs.gate.outputs.review == 'yes'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
