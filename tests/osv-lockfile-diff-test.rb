@@ -7,6 +7,7 @@ require "fileutils"
 require "json"
 require "minitest/autorun"
 require "open3"
+require "timeout"
 require "tmpdir"
 
 Encoding.default_external = Encoding::UTF_8
@@ -176,6 +177,17 @@ class OsvLockfileDiffTest < Minitest::Test
     lock["packages"]["node_modules/other/node_modules/path-key"] =
       {"version" => "3.1.3", "resolved" => "https://registry.npmjs.org/path-key/-/path-key-3.1.3.tgz", "integrity" => "sha512-i"}
     assert_offends run_diff("npm", before, lock, "cross-spawn"), "node_modules/other/node_modules/path-key"
+  end
+
+  # A parent installed under a workspace directory walks up past it to the
+  # root node_modules, and the walk ends (it once looped at packages/web).
+  def test_npm_raised_range_from_a_workspace_nested_parent_resolves_to_root
+    before = JSON.parse(JSON.generate(NPM_BEFORE))
+    before["packages"]["packages/web/node_modules/cross-spawn"] = before["packages"].delete("node_modules/cross-spawn")
+    lock = npm_range_raised
+    lock["packages"]["packages/web/node_modules/cross-spawn"] = lock["packages"].delete("node_modules/cross-spawn")
+    result = Timeout.timeout(20) { run_diff("npm", before, lock, "cross-spawn") }
+    assert_passes result
   end
 
   # A newly added parent has no earlier range, so it raised nothing.

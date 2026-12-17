@@ -129,7 +129,14 @@ module OsvLockfileDiff
       return candidate if installed.key?(candidate)
       return nil if path.empty?
 
-      path = path.sub(%r{/?node_modules/(?:@[^/]+/)?[^/]+\z}, "")
+      # Above the last node_modules (a workspace such as packages/web), Node
+      # still walks every directory up to the root. Each step must shorten
+      # PATH, so the walk ends.
+      shorter = path.sub(%r{/?node_modules/(?:@[^/]+/)?[^/]+\z}, "")
+      shorter = path.include?("/") ? File.dirname(path) : "" if shorter == path
+      raise Unreadable, "npm lookup made no progress at #{path}" unless shorter.length < path.length
+
+      path = shorter
     end
   end
 
