@@ -9,7 +9,8 @@
 # Passes when lockfileVersion is unchanged, every changed or added entry comes
 # from https://registry.npmjs.org/, and every changed or added package entry is
 # a package named in --allow, or a package newly added as a dependency
-# of an allowed entry (transitively), or an existing entry whose only change is
+# of an allowed entry (transitively), or, in npm, an existing package whose
+# declared range an allowed entry changed (transitively), or an existing entry whose only change is
 # a dependency edge to a package named in --allow (a pnpm snapshot records its
 # dependencies' resolved versions, so bumping a transitive package rewrites its
 # parent). Every other section must be identical.
@@ -85,16 +86,34 @@ module OsvLockfileDiff
     resolution.keys == ["integrity"]
   end
 
-  def offending_entries(changed, allow)
+  #
+  # With RANGES (npm, whose edges are declared ranges), an existing entry is
+  # also allowed when an allowed entry's range for it changed: the named
+  # package's new version demanded the move (vite 8.3.4 -> 8.4.2 raised
+  # rolldown ~1.2.12 -> ~1.4.0, 2026-12-16). An unchanged range demanded
+  # nothing, so that entry still offends. pnpm snapshot edges are resolved
+  # versions, not ranges, so pnpm never takes this path.
+  def offending_entries(changed, allow, ranges: false)
     allowed = changed.select { |_, (name, _, _)| allow.include?(name) }.keys
     loop do
       wanted = allowed.flat_map { |l| DEP_KEYS.flat_map { |d| (changed[l][1][d] || {}).keys } }
-      more = changed.select { |l, (name, _, added)| added && !allowed.include?(l) && wanted.include?(name) }.keys
+      raised = ranges ? allowed.flat_map { |l| raised_edges(changed[l][3], changed[l][1]) } : []
+      more = changed.select { |l, (name, _, added)| !allowed.include?(l) && (added ? wanted.include?(name) : raised.include?(name)) }.keys
       break if more.empty?
 
       allowed.concat(more)
     end
     changed.keys - allowed - changed.select { |_, (_, entry, added, was)| !added && edges_only?(was, entry, allow) }.keys
+  end
+
+  # Names whose declared range differs between an entry's BEFORE and AFTER.
+  # A newly added entry has no BEFORE, so every edge it declares is new.
+  def raised_edges(before, after)
+    DEP_KEYS.flat_map do |d|
+      was_deps = before.is_a?(Hash) && before[d].is_a?(Hash) ? before[d] : {}
+      deps = after[d].is_a?(Hash) ? after[d] : {}
+      deps.keys.select { |name| was_deps[name] != deps[name] }
+    end
   end
 
   # True when BEFORE and AFTER differ only in DEP_KEYS edges, and every edge
@@ -128,7 +147,7 @@ module OsvLockfileDiff
         offences << "#{key}: not resolved from #{REGISTRY}" unless npm_source_ok?(changed[key][1])
       end
     end
-    offences.concat(offending_entries(changed, allow).map { |k| "#{k}: changed, not a named package or its new dependency" })
+    offences.concat(offending_entries(changed, allow, ranges: true).map { |k| "#{k}: changed, not a named package or its new dependency" })
     offences + other_sections(before, after, %w[packages dependencies])
   end
 

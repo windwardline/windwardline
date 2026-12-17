@@ -215,10 +215,15 @@ These were settled by the designer, not the owner. Each can be overruled.
   with the Node major in the repository's CI `setup-node`. A repository that
   declares neither errors. Beyond "only lockfiles changed", the diff check
   parses both lockfiles: `lockfileVersion` must not change, and every changed
-  package entry must be a named package, a dependency it newly pulls in, or
-  an existing entry whose only change is its edge to a named package. A pnpm
-  snapshot records its dependencies' resolved versions, so a transitive fix
-  rewrites its parent (pathfinder's minimatch run, 2026-12-05).
+  package entry must be a named package, a dependency it newly pulls in, in
+  npm an existing dependency whose declared range it raised, or an existing
+  entry whose only change is its edge to a named package. A pnpm snapshot
+  records its dependencies' resolved versions, so a transitive fix rewrites
+  its parent (pathfinder's minimatch run, 2026-12-05). A raised range is a
+  move the fix demanded: vite 8.3.4 to 8.4.2 raised rolldown `~1.2.12` to
+  `~1.4.0` and rolldown's exact pins moved its bindings, and refusing that
+  left craft on a 9.1 advisory (2026-12-16). A dependency refreshed inside an
+  unchanged range still aborts.
   Anything else aborts that repository.
 - **Dependabot alert field.** Reported only when the App can read alerts. A
   403 prints "not checked (no permission)", never "no alert".

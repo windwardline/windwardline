@@ -143,6 +143,44 @@ class OsvLockfileDiffTest < Minitest::Test
     assert_offends run_diff("npm", NPM_BEFORE, lock, "cross-spawn"), "node_modules/path-key"
   end
 
+  # The named package's new version raised its range for an existing dependency,
+  # so npm had to move it: vite 8.3.4 -> 8.4.2 took rolldown ~1.2.12 -> ~1.4.0,
+  # and rolldown's exact pins took its bindings (craft, thats-extra, 2026-12-16).
+  def npm_range_raised
+    npm_after.tap do |lock|
+      lock["packages"]["node_modules/cross-spawn"]["dependencies"]["path-key"] = "^3.1.2"
+      lock["packages"]["node_modules/path-key"] =
+        {"version" => "3.1.2", "resolved" => "https://registry.npmjs.org/path-key/-/path-key-3.1.2.tgz", "integrity" => "sha512-g", "dependencies" => {"ms" => "2.1.4"}}
+      lock["packages"]["node_modules/ms"] = {"version" => "2.1.4", "resolved" => "https://registry.npmjs.org/ms/-/ms-2.1.4.tgz", "integrity" => "sha512-h"}
+    end
+  end
+
+  def test_npm_existing_dependency_whose_range_the_named_package_raised_passes
+    assert_passes run_diff("npm", NPM_BEFORE, npm_range_raised, "cross-spawn")
+  end
+
+  def test_npm_range_raise_from_an_unnamed_parent_fails
+    lock = JSON.parse(JSON.generate(NPM_BEFORE))
+    lock["packages"]["node_modules/ms"] = {"version" => "2.1.4", "resolved" => "https://registry.npmjs.org/ms/-/ms-2.1.4.tgz", "integrity" => "sha512-h", "dependencies" => {"path-key" => "^3.1.2"}}
+    lock["packages"]["node_modules/path-key"] = {"version" => "3.1.2", "resolved" => "https://registry.npmjs.org/path-key/-/path-key-3.1.2.tgz", "integrity" => "sha512-g"}
+    assert_offends run_diff("npm", NPM_BEFORE, lock, "cross-spawn"), "node_modules/ms", "node_modules/path-key"
+  end
+
+  # Mutation: if any edge of an admitted parent admitted its target, a package
+  # the named one merely still depends on could move freely (the path-key case
+  # above). Confirm the mutation landed before its result counts.
+  RANGE_CHECK = "was_deps[name] != deps[name]"
+  def test_mutation_without_range_check_passes_wrongly
+    source = File.read(SCRIPT)
+    assert_equal 1, source.scan(RANGE_CHECK).length, "range check not found exactly once"
+    mutant = File.join(@dir, "mutant-range.rb")
+    File.write(mutant, source.sub(RANGE_CHECK, "true"))
+    assert_equal 0, File.read(mutant).scan(RANGE_CHECK).length, "mutation did not land"
+    lock = npm_after
+    lock["packages"]["node_modules/path-key"]["version"] = "3.1.2"
+    assert_passes run_diff("npm", NPM_BEFORE, lock, "cross-spawn", mutant)
+  end
+
   def test_npm_added_package_nobody_named_fails
     lock = JSON.parse(JSON.generate(NPM_BEFORE))
     lock["packages"]["node_modules/left-pad"] = {"version" => "1.3.0"}
