@@ -227,7 +227,13 @@ These were settled by the designer, not the owner. Each can be overruled.
   inside an unchanged range passes only when every entry that loads it is
   already allowed, so the refresh stays inside the fix's own subtree; one
   loader outside it, the root or a workspace included, aborts (owner-ruled
-  2026-12-16, after thats-extra's `@rolldown/pluginutils` held the same fix).
+  2026-12-16, after thats-extra's `@rolldown/pluginutils` held the same fix). Only a
+  pure refresh qualifies: version, `resolved` and `integrity` move, `resolved`
+  is the registry tarball for that exact name and version, and no dependency,
+  install script or `bin` appears, since CI and deploys run install scripts. The
+  version must be plain `x.y.z` and must not go down: the 7-day cutoff can
+  step back below a version locked within the week, and a prerelease fails
+  closed.
   Anything else aborts that repository.
 - **Dependabot alert field.** Reported only when the App can read alerts. A
   403 prints "not checked (no permission)", never "no alert".
