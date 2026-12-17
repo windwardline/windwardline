@@ -214,7 +214,9 @@ enforces it now:
   eligible same-repo PR events only when
   `github.event.pull_request.user.login` — the PR author, stable across manual
   reruns — is not `dependabot[bot]` and `github.base_ref` equals
-  `github.event.repository.default_branch`. Fork or missing-secret events skip.
+  `github.event.repository.default_branch`. Fork, missing-secret and bot-authored
+  events skip; the reusable's gate admits only a `User` author, since the
+  review action refuses every non-human actor.
   The reusable
   checks out this repo's `FLEET.md` at `main` into the review workspace before
   the action runs, so the no-egress sandbox can enforce the Preferred stack
@@ -910,7 +912,7 @@ and deterministic checks enforce detectable deviations. The review lane
 reports semantic findings on eligible same-repo PR events whose
 `github.event.pull_request.user.login` — the PR author, stable across manual
 reruns — is not `dependabot[bot]` and whose base is the repository's dynamic
-default branch. Fork or missing-secret events skip;
+default branch. Fork, missing-secret and bot-authored events skip;
 deterministic gates and repo contracts still bind them.
 
 ## Email
@@ -1225,7 +1227,7 @@ script that runs nowhere else.
    repository's dynamic default branch. It reads each
    repo's operating contract and this file's Preferred stack. The reusable
    checks out `FLEET.md` before the review action; it never orders a network
-   fetch from the no-egress sandbox. Fork or missing-secret events skip. The
+   fetch from the no-egress sandbox. Fork, missing-secret and bot-authored events skip. The
    predicate is the PR author, not the person who initiated a rerun. This
    pathway is advisory; deterministic gates and contracts enforce.
 4. **The done-gate** (workspace Stop hook) blocks a local session from finishing
