@@ -166,6 +166,25 @@ class OsvLockfileDiffTest < Minitest::Test
     assert_offends run_diff("npm", NPM_BEFORE, lock, "cross-spawn"), "node_modules/path-key"
   end
 
+  # The 7-day --before cutoff can step a dependency back below a version locked
+  # less than a week ago, where a fixed advisory can return; a person decides.
+  def npm_subtree_downgrade
+    before = JSON.parse(JSON.generate(NPM_BEFORE))
+    before["packages"]["node_modules/path-key"].merge!("version" => "3.1.3", "resolved" => "https://registry.npmjs.org/path-key/-/path-key-3.1.3.tgz")
+    [before, npm_subtree_refresh]
+  end
+
+  def test_npm_subtree_downgrade_fails
+    before, after = npm_subtree_downgrade
+    assert_offends run_diff("npm", before, after, "cross-spawn"), "node_modules/path-key"
+  end
+
+  def test_npm_subtree_refresh_with_a_prerelease_fails_closed
+    lock = npm_subtree_refresh
+    lock["packages"]["node_modules/path-key"].merge!("version" => "3.1.2-beta.1", "resolved" => "https://registry.npmjs.org/path-key/-/path-key-3.1.2-beta.1.tgz")
+    assert_offends run_diff("npm", NPM_BEFORE, lock, "cross-spawn"), "node_modules/path-key"
+  end
+
   def test_npm_subtree_refresh_with_the_registry_tarball_passes
     lock = npm_subtree_refresh
     lock["packages"]["node_modules/path-key"]["resolved"] = "https://registry.npmjs.org/path-key/-/path-key-3.1.2.tgz"

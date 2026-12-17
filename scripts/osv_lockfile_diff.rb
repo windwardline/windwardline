@@ -11,7 +11,8 @@
 # a package named in --allow, or a package newly added as a dependency
 # of an allowed entry (transitively), or, in npm, an existing package whose
 # declared range an allowed entry changed (transitively), or, in npm, an
-# existing package purely refreshed (version, resolved, integrity only) inside
+# existing package purely refreshed (version, resolved, integrity only; plain
+# x.y.z, never lower) inside
 # an unchanged range that only allowed entries load (the root and workspaces count as loaders), or an existing entry whose only change is
 # a dependency edge to a package named in --allow (a pnpm snapshot records its
 # dependencies' resolved versions, so bumping a transitive package rewrites its
@@ -125,8 +126,17 @@ module OsvLockfileDiff
   def refresh_only?(name, before, after)
     return false unless before.is_a?(Hash) && after.is_a?(Hash)
     return false unless (before.keys | after.keys).all? { |k| before[k] == after[k] || REFRESH_FIELDS.include?(k) }
+    return false unless forward?(before["version"], after["version"])
 
     after["resolved"] == "#{REGISTRY}#{name}/-/#{name.split("/").last}-#{after["version"]}.tgz"
+  end
+
+  # True only when both are plain x.y.z and AFTER is not lower than BEFORE. The
+  # --before cutoff can step a dependency back below one locked less than a
+  # week ago; a prerelease or anything unparsed fails closed.
+  def forward?(before, after)
+    b, a = [before, after].map { |v| v.is_a?(String) && v.match?(/\A\d+\.\d+\.\d+\z/) ? v.split(".").map(&:to_i) : nil }
+    !b.nil? && !a.nil? && (a <=> b) >= 0
   end
 
   # An existing npm entry npm refreshed inside an unchanged range is still the

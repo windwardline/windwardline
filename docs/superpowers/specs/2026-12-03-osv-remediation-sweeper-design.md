@@ -230,7 +230,10 @@ These were settled by the designer, not the owner. Each can be overruled.
   2026-12-16, after thats-extra's `@rolldown/pluginutils` held the same fix). Only a
   pure refresh qualifies: version, `resolved` and `integrity` move, `resolved`
   is the registry tarball for that exact name and version, and no dependency,
-  install script or `bin` appears, since CI and deploys run install scripts.
+  install script or `bin` appears, since CI and deploys run install scripts. The
+  version must be plain `x.y.z` and must not go down: the 7-day cutoff can
+  step back below a version locked within the week, and a prerelease fails
+  closed.
   Anything else aborts that repository.
 - **Dependabot alert field.** Reported only when the App can read alerts. A
   403 prints "not checked (no permission)", never "no alert".
