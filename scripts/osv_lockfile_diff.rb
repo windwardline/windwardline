@@ -87,18 +87,21 @@ module OsvLockfileDiff
   end
 
   #
-  # With RANGES (npm, whose edges are declared ranges), an existing entry is
-  # also allowed when an allowed entry's range for it changed: the named
-  # package's new version demanded the move (vite 8.3.4 -> 8.4.2 raised
-  # rolldown ~1.2.12 -> ~1.4.0, 2026-12-16). An unchanged range demanded
-  # nothing, so that entry still offends. pnpm snapshot edges are resolved
-  # versions, not ranges, so pnpm never takes this path.
-  def offending_entries(changed, allow, ranges: false)
+  # With INSTALLED (npm's after `packages` map, whose edges are declared
+  # ranges), an existing entry is also allowed when an existing allowed
+  # entry changed its range for it, and npm's lookup from that entry resolves
+  # to this exact install location: the named package's new version demanded
+  # the move (vite 8.3.4 -> 8.4.2 raised rolldown ~1.2.12 -> ~1.4.0,
+  # 2026-12-16). An unchanged range demanded nothing, a newly added parent has
+  # no earlier range to raise, and a same-named copy elsewhere in the tree is
+  # not the one the parent loads, so each still offends. pnpm snapshot edges
+  # are resolved versions, not ranges, so pnpm never takes this path.
+  def offending_entries(changed, allow, installed: nil)
     allowed = changed.select { |_, (name, _, _)| allow.include?(name) }.keys
     loop do
       wanted = allowed.flat_map { |l| DEP_KEYS.flat_map { |d| (changed[l][1][d] || {}).keys } }
-      raised = ranges ? allowed.flat_map { |l| raised_edges(changed[l][3], changed[l][1]) } : []
-      more = changed.select { |l, (name, _, added)| !allowed.include?(l) && (added ? wanted.include?(name) : raised.include?(name)) }.keys
+      raised = installed ? allowed.flat_map { |l| raised_locations(l, changed[l], installed) } : []
+      more = changed.select { |l, (name, _, added)| !allowed.include?(l) && (added ? wanted.include?(name) : raised.include?(l)) }.keys
       break if more.empty?
 
       allowed.concat(more)
@@ -106,13 +109,34 @@ module OsvLockfileDiff
     changed.keys - allowed - changed.select { |_, (_, entry, added, was)| !added && edges_only?(was, entry, allow) }.keys
   end
 
-  # Names whose declared range differs between an entry's BEFORE and AFTER.
-  # A newly added entry has no BEFORE, so every edge it declares is new.
-  def raised_edges(before, after)
+  # Install locations of the dependencies whose declared range differs between
+  # an existing entry's BEFORE and AFTER. An added entry raised nothing.
+  def raised_locations(label, (_, after, added, before), installed)
+    return [] if added || !before.is_a?(Hash)
+
     DEP_KEYS.flat_map do |d|
-      was_deps = before.is_a?(Hash) && before[d].is_a?(Hash) ? before[d] : {}
+      was_deps = before[d].is_a?(Hash) ? before[d] : {}
       deps = after[d].is_a?(Hash) ? after[d] : {}
-      deps.keys.select { |name| was_deps[name] != deps[name] }
+      deps.keys.select { |name| was_deps[name] != deps[name] }.map { |name| npm_resolve(label, name, installed) }.compact
+    end
+  end
+
+  # npm's lookup: the nearest node_modules/NAME at or above PARENT's location.
+  def npm_resolve(parent, name, installed)
+    path = parent
+    loop do
+      candidate = path.empty? ? "node_modules/#{name}" : "#{path}/node_modules/#{name}"
+      return candidate if installed.key?(candidate)
+      return nil if path.empty?
+
+      # Above the last node_modules (a workspace such as packages/web), Node
+      # still walks every directory up to the root. Each step must shorten
+      # PATH, so the walk ends.
+      shorter = path.sub(%r{/?node_modules/(?:@[^/]+/)?[^/]+\z}, "")
+      shorter = path.include?("/") ? File.dirname(path) : "" if shorter == path
+      raise Unreadable, "npm lookup made no progress at #{path}" unless shorter.length < path.length
+
+      path = shorter
     end
   end
 
@@ -147,7 +171,7 @@ module OsvLockfileDiff
         offences << "#{key}: not resolved from #{REGISTRY}" unless npm_source_ok?(changed[key][1])
       end
     end
-    offences.concat(offending_entries(changed, allow, ranges: true).map { |k| "#{k}: changed, not a named package or its new dependency" })
+    offences.concat(offending_entries(changed, allow, installed: ap).map { |k| "#{k}: changed, not a named package or its new dependency" })
     offences + other_sections(before, after, %w[packages dependencies])
   end
 
