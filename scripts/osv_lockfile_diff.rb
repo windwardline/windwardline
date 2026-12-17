@@ -11,8 +11,8 @@
 # a package named in --allow, or a package newly added as a dependency
 # of an allowed entry (transitively), or, in npm, an existing package whose
 # declared range an allowed entry changed (transitively), or, in npm, an
-# existing package refreshed inside an unchanged range that only allowed
-# entries load (the root and workspaces count as loaders), or an existing entry whose only change is
+# existing package purely refreshed (version, resolved, integrity only) inside
+# an unchanged range that only allowed entries load (the root and workspaces count as loaders), or an existing entry whose only change is
 # a dependency edge to a package named in --allow (a pnpm snapshot records its
 # dependencies' resolved versions, so bumping a transitive package rewrites its
 # parent). Every other section must be identical.
@@ -104,17 +104,29 @@ module OsvLockfileDiff
     loop do
       wanted = allowed.flat_map { |l| DEP_KEYS.flat_map { |d| (changed[l][1][d] || {}).keys } }
       raised = installed ? allowed.flat_map { |l| raised_locations(l, changed[l], installed) } : []
-      more = changed.select do |l, (name, _, added)|
+      more = changed.select do |l, (name, entry, added, was)|
         next false if allowed.include?(l)
         next wanted.include?(name) if added
 
-        raised.include?(l) || inside_subtree?(loaded_by[l], allowed)
+        raised.include?(l) || (refresh_only?(name, was, entry) && inside_subtree?(loaded_by[l], allowed))
       end.keys
       break if more.empty?
 
       allowed.concat(more)
     end
     changed.keys - allowed - changed.select { |_, (_, entry, added, was)| !added && edges_only?(was, entry, allow) }.keys
+  end
+
+  # A pure refresh: only version, resolved and integrity moved, so it gains no
+  # dependency, install script or bin, and resolved is the registry's own
+  # tarball for this exact name and version. CI and deploys run install
+  # scripts, so anything more goes to a person.
+  REFRESH_FIELDS = %w[version resolved integrity].freeze
+  def refresh_only?(name, before, after)
+    return false unless before.is_a?(Hash) && after.is_a?(Hash)
+    return false unless (before.keys | after.keys).all? { |k| before[k] == after[k] || REFRESH_FIELDS.include?(k) }
+
+    after["resolved"] == "#{REGISTRY}#{name}/-/#{name.split("/").last}-#{after["version"]}.tgz"
   end
 
   # An existing npm entry npm refreshed inside an unchanged range is still the

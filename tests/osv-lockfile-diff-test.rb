@@ -143,11 +143,34 @@ class OsvLockfileDiffTest < Minitest::Test
   # subtree (thats-extra's @rolldown/pluginutils under rolldown, 2026-12-16;
   # owner-ruled the same day, reversing the earlier refusal).
   def npm_subtree_refresh
-    npm_after.tap { |lock| lock["packages"]["node_modules/path-key"]["version"] = "3.1.2" }
+    npm_after.tap do |lock|
+      lock["packages"]["node_modules/path-key"].merge!("version" => "3.1.2", "resolved" => "https://registry.npmjs.org/path-key/-/path-key-3.1.2.tgz", "integrity" => "sha512-j")
+    end
   end
 
   def test_npm_refresh_wholly_inside_the_fix_subtree_passes
     assert_passes run_diff("npm", NPM_BEFORE, npm_subtree_refresh, "cross-spawn")
+  end
+
+  # A refresh may move version, resolved and integrity only. One that gains an
+  # install script runs code in CI and deploys, so a person reviews it.
+  def test_npm_subtree_refresh_that_gains_an_install_script_fails
+    lock = npm_subtree_refresh
+    lock["packages"]["node_modules/path-key"]["hasInstallScript"] = true
+    assert_offends run_diff("npm", NPM_BEFORE, lock, "cross-spawn"), "node_modules/path-key"
+  end
+
+  def test_npm_subtree_refresh_from_another_package_tarball_fails
+    lock = npm_subtree_refresh
+    lock["packages"]["node_modules/path-key"]["resolved"] = "https://registry.npmjs.org/evil/-/evil-3.1.2.tgz"
+    assert_offends run_diff("npm", NPM_BEFORE, lock, "cross-spawn"), "node_modules/path-key"
+  end
+
+  def test_npm_subtree_refresh_with_the_registry_tarball_passes
+    lock = npm_subtree_refresh
+    lock["packages"]["node_modules/path-key"]["resolved"] = "https://registry.npmjs.org/path-key/-/path-key-3.1.2.tgz"
+    lock["packages"]["node_modules/path-key"]["integrity"] = "sha512-j"
+    assert_passes run_diff("npm", NPM_BEFORE, lock, "cross-spawn")
   end
 
   # ms also loads path-key and did not move, so the refresh reaches code the
