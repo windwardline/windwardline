@@ -138,10 +138,50 @@ class OsvLockfileDiffTest < Minitest::Test
     assert_offends run_diff("npm", NPM_BEFORE, lock, "cross-spawn"), "node_modules/ms"
   end
 
-  def test_npm_existing_transitive_change_is_not_newly_pulled_in
-    lock = npm_after
-    lock["packages"]["node_modules/path-key"]["version"] = "3.1.2"
-    assert_offends run_diff("npm", NPM_BEFORE, lock, "cross-spawn"), "node_modules/path-key"
+  # A refresh inside an unchanged range passes when everything that loads the
+  # refreshed package moved with the fix: it sits wholly inside the fix's own
+  # subtree (thats-extra's @rolldown/pluginutils under rolldown, 2026-12-16;
+  # owner-ruled the same day, reversing the earlier refusal).
+  def npm_subtree_refresh
+    npm_after.tap { |lock| lock["packages"]["node_modules/path-key"]["version"] = "3.1.2" }
+  end
+
+  def test_npm_refresh_wholly_inside_the_fix_subtree_passes
+    assert_passes run_diff("npm", NPM_BEFORE, npm_subtree_refresh, "cross-spawn")
+  end
+
+  # ms also loads path-key and did not move, so the refresh reaches code the
+  # fix never touched and still needs a person.
+  def npm_shared_before
+    JSON.parse(JSON.generate(NPM_BEFORE)).tap { |l| l["packages"]["node_modules/ms"]["dependencies"] = {"path-key" => "^3.1.0"} }
+  end
+
+  def test_npm_refresh_of_a_dependency_shared_outside_the_fix_fails
+    lock = npm_subtree_refresh
+    lock["packages"]["node_modules/ms"]["dependencies"] = {"path-key" => "^3.1.0"}
+    assert_offends run_diff("npm", npm_shared_before, lock, "cross-spawn"), "node_modules/path-key"
+  end
+
+  def test_npm_refresh_the_root_loads_directly_fails
+    before = JSON.parse(JSON.generate(NPM_BEFORE))
+    before["packages"][""]["dependencies"]["path-key"] = "^3.1.0"
+    lock = npm_subtree_refresh
+    lock["packages"][""]["dependencies"]["path-key"] = "^3.1.0"
+    assert_offends run_diff("npm", before, lock, "cross-spawn"), "node_modules/path-key"
+  end
+
+  # Mutation: if one moved dependent were enough, a shared dependency would
+  # pass. Confirm the mutation landed before its result counts.
+  SUBTREE_CHECK = "(loaders - allowed).empty?"
+  def test_mutation_with_any_dependent_enough_passes_wrongly
+    source = File.read(SCRIPT)
+    assert_equal 1, source.scan(SUBTREE_CHECK).length, "subtree check not found exactly once"
+    mutant = File.join(@dir, "mutant-subtree.rb")
+    File.write(mutant, source.sub(SUBTREE_CHECK, "!(loaders & allowed).empty?"))
+    assert_equal 0, File.read(mutant).scan(SUBTREE_CHECK).length, "mutation did not land"
+    lock = npm_subtree_refresh
+    lock["packages"]["node_modules/ms"]["dependencies"] = {"path-key" => "^3.1.0"}
+    assert_passes run_diff("npm", npm_shared_before, lock, "cross-spawn", mutant)
   end
 
   # The named package's new version raised its range for an existing dependency,

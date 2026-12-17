@@ -10,7 +10,9 @@
 # from https://registry.npmjs.org/, and every changed or added package entry is
 # a package named in --allow, or a package newly added as a dependency
 # of an allowed entry (transitively), or, in npm, an existing package whose
-# declared range an allowed entry changed (transitively), or an existing entry whose only change is
+# declared range an allowed entry changed (transitively), or, in npm, an
+# existing package refreshed inside an unchanged range that only allowed
+# entries load (the root and workspaces count as loaders), or an existing entry whose only change is
 # a dependency edge to a package named in --allow (a pnpm snapshot records its
 # dependencies' resolved versions, so bumping a transitive package rewrites its
 # parent). Every other section must be identical.
@@ -98,15 +100,46 @@ module OsvLockfileDiff
   # are resolved versions, not ranges, so pnpm never takes this path.
   def offending_entries(changed, allow, installed: nil)
     allowed = changed.select { |_, (name, _, _)| allow.include?(name) }.keys
+    loaded_by = installed ? npm_loaders(installed) : {}
     loop do
       wanted = allowed.flat_map { |l| DEP_KEYS.flat_map { |d| (changed[l][1][d] || {}).keys } }
       raised = installed ? allowed.flat_map { |l| raised_locations(l, changed[l], installed) } : []
-      more = changed.select { |l, (name, _, added)| !allowed.include?(l) && (added ? wanted.include?(name) : raised.include?(l)) }.keys
+      more = changed.select do |l, (name, _, added)|
+        next false if allowed.include?(l)
+        next wanted.include?(name) if added
+
+        raised.include?(l) || inside_subtree?(loaded_by[l], allowed)
+      end.keys
       break if more.empty?
 
       allowed.concat(more)
     end
     changed.keys - allowed - changed.select { |_, (_, entry, added, was)| !added && edges_only?(was, entry, allow) }.keys
+  end
+
+  # An existing npm entry npm refreshed inside an unchanged range is still the
+  # fix's own business when every entry that loads it is already allowed: the
+  # refresh reaches nothing the fix did not move (owner-ruled 2026-12-16). One
+  # loader outside the allowed set, the root or a workspace included, refuses.
+  def inside_subtree?(loaders, allowed)
+    !loaders.nil? && !loaders.empty? && (loaders - allowed).empty?
+  end
+
+  # Install location => the entries whose edges npm resolves to it. The root
+  # and workspaces load their devDependencies too, so those count as loaders.
+  def npm_loaders(installed)
+    installed.each_with_object({}) do |(key, entry), out|
+      next unless entry.is_a?(Hash)
+
+      (DEP_KEYS + ["devDependencies"]).each do |d|
+        next unless entry[d].is_a?(Hash)
+
+        entry[d].each_key do |name|
+          loc = npm_resolve(key, name, installed)
+          (out[loc] ||= []) << key if loc
+        end
+      end
+    end
   end
 
   # Install locations of the dependencies whose declared range differs between
