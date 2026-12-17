@@ -223,8 +223,11 @@ These were settled by the designer, not the owner. Each can be overruled.
   its parent (pathfinder's minimatch run, 2026-12-05). A raised range is a
   move the fix demanded: vite 8.3.4 to 8.4.2 raised rolldown `~1.2.12` to
   `~1.4.0` and rolldown's exact pins moved its bindings, and refusing that
-  left craft on a 9.1 advisory (2026-12-16). A dependency refreshed inside an
-  unchanged range still aborts.
+  left craft on a 9.1 advisory (2026-12-16). A dependency npm refreshes
+  inside an unchanged range passes only when every entry that loads it is
+  already allowed, so the refresh stays inside the fix's own subtree; one
+  loader outside it, the root or a workspace included, aborts (owner-ruled
+  2026-12-16, after thats-extra's `@rolldown/pluginutils` held the same fix).
   Anything else aborts that repository.
 - **Dependabot alert field.** Reported only when the App can read alerts. A
   403 prints "not checked (no permission)", never "no alert".
