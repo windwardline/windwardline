@@ -1393,6 +1393,10 @@ extra' ;;
       rate_limited) emit 429 '{"message":"secondary rate limit"}' ;;
       server_error) emit 500 '{"message":"Server Error"}' ;;
       transport_error) exit 1 ;;
+      transport_blip)
+        [ "$(grep -cxF 'api --include repos/windwardline/fixture' "$MOCK_LOG")" -le 2 ] && exit 1
+        emit 200 '{"allow_auto_merge":true,"delete_branch_on_merge":true}'
+        ;;
       empty_required) emit 200 '' ;;
       malformed_json) emit 200 '{' ;;
       branch_deletion_off) emit 200 '{"allow_auto_merge":true,"delete_branch_on_merge":false}' ;;
@@ -1616,6 +1620,8 @@ MD
 
 passes=0
 failures=0
+# The checker waits these seconds between retries of an unanswered read.
+export FLEET_RETRY_DELAYS='0 0 0'
 CASE_FILTER=${CASE_FILTER:-}
 
 run_with_timeout() {
@@ -1755,6 +1761,36 @@ run_no_graphql_case() {
     grep -E '^(repo|pr) ' "$TMP/log-$name" | sed 's/^/  /'
     failures=$((failures + 1))
   fi
+}
+
+# An unanswered read is asked four times. An answer, a refusal included, is final.
+run_read_attempts_case() {
+  local scenario expected name rc attempts
+  while read -r scenario expected; do
+    name="read-attempts-$scenario"
+    standard "$scenario" >"$TMP/standard-$name.md"
+    : >"$TMP/log-$name"
+    PATH="$TMP/bin:$PATH" \
+      MOCK_SCENARIO="$scenario" \
+      MOCK_LOG="$TMP/log-$name" \
+      MOCK_SUBJECT="$TMP/subject" MOCK_CHECKOUT="$ROOT" \
+      FLEET_MD_LOCAL="$TMP/standard-$name.md" \
+      run_with_timeout bash "$TMP/subject/scripts/fleet-conformance.sh" >"$TMP/out-$name" 2>&1
+    rc=$?
+    attempts=$(grep -cxF 'api --include repos/windwardline/fixture' "$TMP/log-$name")
+    if [ "$rc" -eq 2 ] && [ "$attempts" -eq "$expected" ]; then
+      printf 'ok - %s\n' "$name"
+      passes=$((passes + 1))
+    else
+      printf 'not ok - %s (expected rc=2 after %s attempts, got rc=%s after %s)\n' "$name" "$expected" "$rc" "$attempts"
+      failures=$((failures + 1))
+    fi
+  done <<'CASES'
+transport_error 4
+refused_required 1
+rate_limited 1
+server_error 1
+CASES
 }
 
 run_snapshot_case() {
@@ -2130,6 +2166,7 @@ run_case required-refusal-aborts refused_required 2 'HTTP 403|refused'
 run_case rate-limit-aborts rate_limited 2 'HTTP 429|refused'
 run_case server-error-aborts server_error 2 'HTTP 500|refused'
 run_case transport-error-aborts transport_error 2 'no parseable HTTP status|could not be read'
+run_case dropped-read-is-retried transport_blip 0 'Fleet conformant'
 run_case false-404-text-aborts false_404_text 2 'HTTP 403|refused'
 run_case empty-required-body-aborts empty_required 2 'empty required body'
 run_case malformed-required-json-aborts malformed_json 2 'malformed JSON'
@@ -2427,6 +2464,7 @@ run_locale_independence_case
 if [ -z "$CASE_FILTER" ]; then
   run_template_universal_case
   run_no_graphql_case
+  run_read_attempts_case
   run_snapshot_case
   run_pin_auditor_scope_case
   run_pin_auditor_failure_cases

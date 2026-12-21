@@ -1163,8 +1163,10 @@ script that runs nowhere else.
    Every read preserves HTTP status: exact 404 means absence only for an
    optional resource; 403, 429, 500, transport failure, malformed JSON/base64,
    and empty required data abort with exit 2 rather than becoming drift or a
-   pass. Repository, pull-request, workflow-run, job, ruleset, Actions-secret,
-   and Dependabot-secret pages prove progress by immutable item identity. Run
+   pass. A read GitHub never answered is asked up to three more times over 50
+   seconds first; an HTTP status is an answer and is never retried. Repository,
+   pull-request, workflow-run, job, ruleset, Actions-secret, and
+   Dependabot-secret pages prove progress by immutable item identity. Run
    and job totals drive termination; repeated or overlapping pages, premature
    short pages, total overflow, and unfinished jobs abort instead of hanging or
    disappearing from the sample.
