@@ -95,7 +95,8 @@ class SupabaseGrantsTest < Minitest::Test
     Digest::SHA1.hexdigest("blob #{data.bytesize}\0#{data}")
   end
 
-  def with_stub_gh(tree:, blobs:, refuse: false)
+  # `drop` names how a read fails and `times` how often, before gh answers.
+  def with_stub_gh(tree:, blobs:, refuse: false, drop: nil, times: 0)
     Dir.mktmpdir do |dir|
       File.write(File.join(dir, "tree.json"), JSON.generate(tree))
       blobs.each { |sha, data| File.write(File.join(dir, sha), data) }
@@ -103,6 +104,11 @@ class SupabaseGrantsTest < Minitest::Test
       File.write(gh, <<~SH)
         #!/bin/bash
         endpoint="${@: -1}"
+        echo "$endpoint" >>"#{dir}/calls"
+        if [ "$(grep -cxF "$endpoint" "#{dir}/calls")" -le #{times} ]; then
+          #{drop == :body ? 'printf "HTTP/2.0 200 OK\\r\\n\\r\\n{"' : ":"}
+          exit 1
+        fi
         #{refuse ? 'printf "HTTP/2.0 403 Forbidden\\r\\n\\r\\n{}"; exit 1' : ""}
         case "$endpoint" in
           */git/trees/*) printf 'HTTP/2.0 200 OK\\r\\n\\r\\n'; cat "#{dir}/tree.json" ;;
@@ -111,8 +117,9 @@ class SupabaseGrantsTest < Minitest::Test
         esac
       SH
       File.chmod(0o755, gh)
-      env = { "PATH" => "#{dir}:#{ENV.fetch("PATH")}" }
-      yield Open3.capture3(env, "ruby", SCRIPT, "audit", "--snapshot-manifest", "-", "1", stdin_data: "fixture\t#{FAKE_SHA}\n")
+      env = { "PATH" => "#{dir}:#{ENV.fetch("PATH")}", "FLEET_RETRY_DELAYS" => "0 0 0" }
+      out, err, status = Open3.capture3(env, "ruby", SCRIPT, "audit", "--snapshot-manifest", "-", "1", stdin_data: "fixture\t#{FAKE_SHA}\n")
+      yield out, err, status, File.readlines(File.join(dir, "calls")).size
     end
   end
 
@@ -154,9 +161,30 @@ class SupabaseGrantsTest < Minitest::Test
   end
 
   def test_audit_refuses_a_refused_read
-    with_stub_gh(tree: { "tree" => [] }, blobs: {}, refuse: true) do |_out, err, status|
+    with_stub_gh(tree: { "tree" => [] }, blobs: {}, refuse: true) do |_out, err, status, calls|
       assert_equal 2, status.exitstatus
       assert_match(/refused \(HTTP 403\)/, err)
+      assert_equal 1, calls
+    end
+  end
+
+  def test_audit_asks_again_when_a_read_is_dropped
+    data = CREATE + DECIDED
+    tree = tree_with("supabase/migrations/20261021000000_w.sql", data)
+    %i[connection body].each do |drop|
+      with_stub_gh(tree: tree, blobs: { blob_sha(data) => data }, drop: drop, times: 2) do |out, err, status, calls|
+        assert_equal 0, status.exitstatus, out + err
+        assert_equal 6, calls
+      end
+    end
+  end
+
+  def test_audit_stops_when_no_read_is_ever_answered
+    %i[connection body].each do |drop|
+      with_stub_gh(tree: { "tree" => [] }, blobs: {}, drop: drop, times: 99) do |_out, _err, status, calls|
+        assert_equal 2, status.exitstatus
+        assert_equal 4, calls
+      end
     end
   end
 end

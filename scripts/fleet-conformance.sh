@@ -56,7 +56,7 @@ EXPECTED_REVIEW_CALLER_SHA="d2ef3e401767662eacf7f78cbe7c4f5e71eeeb6d"
 # The same file with its `uses:` line set to ./.github/workflows/claude-review.yml.
 EXPECTED_HOME_REVIEW_CALLER_SHA="c59799236d9d155928bda76a36da4114a5c419ca"
 # Seconds between retries of a read GitHub never answered.
-RETRY_DELAYS=${FLEET_RETRY_DELAYS:-5 15 30}
+RETRY_DELAYS=${FLEET_RETRY_DELAYS:-5 15 30 60 60}
 # Every REST read goes through this status-preserving boundary. `gh api` returns
 # non-zero for both a real 404 and a refusal, and its error text is not a status:
 # a 403 body may itself contain "Not Found". Only the HTTP status may classify
@@ -75,8 +75,9 @@ api_get() {
   local endpoint="$1" label="$2" raw rc delay
   API_BODY=""
   # A run makes hundreds of reads and one dropped connection used to void it:
-  # three runs in a row on 2026-12-21. Only a read GitHub never answered is
-  # asked again. Any HTTP status is an answer, so a refusal is never retried.
+  # three runs in a row on 2026-12-21. Only a read GitHub never answered, or
+  # broke off mid-body, is asked again. Any other status is an answer, so a
+  # refusal is never retried.
   for delay in $RETRY_DELAYS end; do
     API_STATUS=""
     if raw=$(gh api --include "$endpoint" 2>/dev/null); then
@@ -85,7 +86,12 @@ api_get() {
       rc=$?
     fi
     API_STATUS=$(printf '%s\n' "$raw" | sed -n '1s/^HTTP\/[^ ]* \([0-9][0-9][0-9]\).*/\1/p')
-    [ -z "$API_STATUS" ] && [ "$delay" != end ] || break
+    [ "$delay" != end ] || break
+    case "$API_STATUS" in
+      "") ;;
+      2??) [ "$rc" -ne 0 ] || break ;;
+      *) break ;;
+    esac
     echo "note: $label got no answer (gh rc=$rc); asking again in ${delay}s." >&2
     sleep "$delay" || return 2
   done

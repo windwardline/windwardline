@@ -1393,6 +1393,10 @@ extra' ;;
       rate_limited) emit 429 '{"message":"secondary rate limit"}' ;;
       server_error) emit 500 '{"message":"Server Error"}' ;;
       transport_error) exit 1 ;;
+      transport_cut)
+        [ "$(grep -cxF 'api --include repos/windwardline/fixture' "$MOCK_LOG")" -le 2 ] && { emit 200 '{'; exit 1; }
+        emit 200 '{"allow_auto_merge":true,"delete_branch_on_merge":true}'
+        ;;
       transport_blip)
         [ "$(grep -cxF 'api --include repos/windwardline/fixture' "$MOCK_LOG")" -le 2 ] && exit 1
         emit 200 '{"allow_auto_merge":true,"delete_branch_on_merge":true}'
@@ -2009,6 +2013,7 @@ PIN_PUNCTUATION_GIT
   name=pin-auditor-malformed-tree-is-incomplete
   fixture_bin="$TMP/pin-tree-bin"
   mkdir -p "$fixture_bin"
+  ln -s /usr/bin/true "$fixture_bin/sleep"
   cat >"$fixture_bin/gh" <<'PIN_TREE_GH'
 #!/bin/bash
 case "$*" in
@@ -2033,6 +2038,7 @@ PIN_TREE_GH
   name=pin-auditor-malformed-content-is-incomplete
   fixture_bin="$TMP/pin-content-bin"
   mkdir -p "$fixture_bin"
+  ln -s /usr/bin/true "$fixture_bin/sleep"
   cat >"$fixture_bin/gh" <<'PIN_CONTENT_GH'
 #!/bin/bash
 case "$*" in
@@ -2167,6 +2173,7 @@ run_case rate-limit-aborts rate_limited 2 'HTTP 429|refused'
 run_case server-error-aborts server_error 2 'HTTP 500|refused'
 run_case transport-error-aborts transport_error 2 'no parseable HTTP status|could not be read'
 run_case dropped-read-is-retried transport_blip 0 'Fleet conformant'
+run_case cut-body-is-retried transport_cut 0 'Fleet conformant'
 run_case false-404-text-aborts false_404_text 2 'HTTP 403|refused'
 run_case empty-required-body-aborts empty_required 2 'empty required body'
 run_case malformed-required-json-aborts malformed_json 2 'malformed JSON'

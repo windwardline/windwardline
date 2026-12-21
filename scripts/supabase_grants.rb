@@ -28,6 +28,9 @@ Encoding.default_external = Encoding::UTF_8
 
 module SupabaseGrants
   class Incomplete < StandardError; end
+  class Dropped < StandardError; end
+  # Seconds between retries of a read GitHub never finished answering.
+  RETRY_DELAYS = ENV.fetch("FLEET_RETRY_DELAYS", "5 15 30 60 60").split.map { |d| Float(d) }.freeze
 
   OWNER = "windwardline"
   CUTOFF = "20261020000000"
@@ -94,7 +97,23 @@ module SupabaseGrants
 
   # --- audit -----------------------------------------------------------------
 
+  # A dropped connection, or one that breaks mid-body, is asked again. Any other
+  # status is an answer and is final.
   def gh_get(endpoint, accept: nil)
+    delays = RETRY_DELAYS.dup
+    begin
+      gh_get_once(endpoint, accept: accept)
+    rescue Dropped => e
+      delay = delays.shift
+      raise Incomplete, e.message unless delay
+
+      warn "note: #{e.message}; asking again in #{delay.to_i}s."
+      sleep delay
+      retry
+    end
+  end
+
+  def gh_get_once(endpoint, accept: nil)
     args = ["gh", "api", "--include"]
     args += ["-H", "Accept: #{accept}"] if accept
     args << endpoint
@@ -104,9 +123,9 @@ module SupabaseGrants
     head, sep, body = raw.partition("\r\n\r\n".b)
     head, sep, body = raw.partition("\n\n".b) if sep.empty?
     code = head[%r{\AHTTP/\S+ (\d{3})}n, 1]
-    raise Incomplete, "#{endpoint} returned no parseable HTTP status (gh rc=#{status.exitstatus})" unless code
+    raise Dropped, "#{endpoint} returned no parseable HTTP status (gh rc=#{status.exitstatus})" unless code
     raise Incomplete, "#{endpoint} was refused (HTTP #{code})" unless code.start_with?("2")
-    raise Incomplete, "#{endpoint} returned HTTP #{code} but gh exited #{status.exitstatus}" unless status.success?
+    raise Dropped, "#{endpoint} returned HTTP #{code} but gh exited #{status.exitstatus}" unless status.success?
 
     body
   end
