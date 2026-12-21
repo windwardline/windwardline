@@ -183,6 +183,12 @@ class AuditTest < Minitest::Test
     routes = JSON.parse(File.read(ENV.fetch("FAKE_GH_ROUTES")))
     endpoint = ARGV.last
     route = routes[endpoint]
+    calls = ENV.fetch("FAKE_GH_CALLS")
+    File.write(calls, "#{endpoint}\n", mode: "a")
+    if File.readlines(calls, chomp: true).count(endpoint) <= ENV.fetch("FAKE_GH_DROPS").to_i
+      $stdout.write("HTTP/2.0 200 OK\r\n\r\n{") if ENV.fetch("FAKE_GH_DROP") == "body"
+      exit 1
+    end
     unless route
       $stdout.write("HTTP/2.0 404 Not Found\r\n\r\n{}")
       exit 1
@@ -215,14 +221,18 @@ class AuditTest < Minitest::Test
     @tree << { "path" => path, "type" => "blob", "sha" => sha }
   end
 
-  def run_audit(tree_status: 200, truncated: false, manifest: "site\t#{COMMIT}\n", count: "1")
+  # `drop` names how a read fails and `times` how often, before gh answers.
+  def run_audit(drop: "connection", times: 0, tree_status: 200, truncated: false, manifest: "site\t#{COMMIT}\n", count: "1")
     tree_file = File.join(@dir, "tree.json")
     File.write(tree_file, JSON.generate("tree" => @tree + [{ "path" => "README.md", "type" => "blob", "sha" => "b" * 40 }],
                                         "truncated" => truncated))
     @routes["repos/windwardline/site/git/trees/#{COMMIT}?recursive=1"] = { "status" => tree_status, "file" => tree_file }
     routes_file = File.join(@dir, "routes.json")
     File.write(routes_file, JSON.generate(@routes))
-    env = { "PATH" => "#{@bin}:#{ENV["PATH"]}", "FAKE_GH_ROUTES" => routes_file }
+    @calls = File.join(@dir, "calls")
+    File.write(@calls, "")
+    env = { "PATH" => "#{@bin}:#{ENV["PATH"]}", "FAKE_GH_ROUTES" => routes_file, "FAKE_GH_CALLS" => @calls,
+            "FAKE_GH_DROP" => drop, "FAKE_GH_DROPS" => times.to_s, "FLEET_RETRY_DELAYS" => "0 0 0" }
     # nosemgrep: ruby.lang.security.dangerous-exec.dangerous-exec -- fixed argv, no shell; the subject under test.
     out, status = Open3.capture2e(env, "ruby", SCRIPT, "audit", "--snapshot-manifest", "-", count, stdin_data: manifest)
     [status.exitstatus, out.force_encoding(Encoding::UTF_8)]
@@ -254,6 +264,30 @@ class AuditTest < Minitest::Test
     code, out = run_audit
     assert_equal 2, code
     assert_match(/no media blob/, out)
+  end
+
+  def test_a_dropped_read_is_asked_again
+    blob("img/a.png", png)
+    %w[connection body].each do |drop|
+      code, out = run_audit(drop: drop, times: 2)
+      assert_equal 0, code, out
+      assert_equal 6, File.readlines(@calls).size
+    end
+  end
+
+  def test_a_read_that_is_never_answered_is_incomplete
+    blob("img/a.png", png)
+    %w[connection body].each do |drop|
+      code, out = run_audit(drop: drop, times: 99)
+      assert_equal 2, code, out
+      assert_equal 4, File.readlines(@calls).size
+    end
+  end
+
+  def test_a_refusal_is_asked_once
+    blob("img/a.png", png)
+    run_audit(tree_status: 403)
+    assert_equal 1, File.readlines(@calls).size
   end
 
   def test_a_refused_tree_read_is_incomplete

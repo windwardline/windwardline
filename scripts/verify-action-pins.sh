@@ -134,6 +134,9 @@ decode_api_content() {
 # detector, which fires while the primary quota still reads 4313/5000, so
 # checking `rate_limit` does not predict it. Observed live on 2026-08-11. A 404
 # or 403-on-scope is a real answer and returns immediately.
+#
+# A dropped connection is retried on the same schedule. GitHub's refusals are
+# JSON carrying a message; an empty or cut-short body is not an answer.
 gh_json() {
   local ep="$1" body rc attempt=0
   while :; do
@@ -145,7 +148,13 @@ gh_json() {
         [ $attempt -ge 4 ] && break
         sleep $((attempt * 10))
         ;;
-      *) break ;;
+      *)
+        printf '%s' "$body" | jq -e 'type == "object" and has("message")' >/dev/null 2>&1 && break
+        attempt=$((attempt + 1))
+        [ $attempt -ge 4 ] && break
+        echo "note: $ep was not answered (gh rc=$rc); asking again in $((attempt * 10))s." >&2
+        sleep $((attempt * 10))
+        ;;
     esac
   done
   printf '%s' "$body"
@@ -164,7 +173,7 @@ gh_json() {
 # the ^{} row wins where it exists; comparing the other row marks every annotated
 # tag as a mismatch.
 tagmap() {
-  local action="$1" refresh="${2:-}" f raw rc tmp
+  local action="$1" refresh="${2:-}" f raw rc tmp attempt=0
   f="$CACHE/$(printf '%s' "$action" | tr '/' '_').tags"
   [ -d "$CACHE" ] && [ ! -L "$CACHE" ] && [ -O "$CACHE" ] \
     || { echo "$CACHE is not a private owned directory; refusing to trust it" >&2; return 1; }
@@ -172,20 +181,28 @@ tagmap() {
     rm -f "$f" 2>/dev/null || { echo "cannot invalidate tag cache $f" >&2; return 1; }
   fi
   if [ ! -s "$f" ]; then
-    raw=$(
-      cd "$CACHE" || exit 1
-      /usr/bin/env -i \
-        PATH="$(dirname "$GIT_BIN"):/usr/bin:/bin" \
-        HOME="$CACHE" \
-        LC_ALL=C \
-        GIT_CONFIG_NOSYSTEM=1 \
-        GIT_CONFIG_GLOBAL=/dev/null \
-        GIT_CONFIG_SYSTEM=/dev/null \
-        GIT_CONFIG_COUNT=0 \
-        GIT_TERMINAL_PROMPT=0 \
-        GIT_NO_REPLACE_OBJECTS=1 \
-        "$GIT_BIN" ls-remote --tags "https://github.com/$action" 2>/dev/null
-    ); rc=$?
+    while :; do
+      raw=$(
+        cd "$CACHE" || exit 1
+        /usr/bin/env -i \
+          PATH="$(dirname "$GIT_BIN"):/usr/bin:/bin" \
+          HOME="$CACHE" \
+          LC_ALL=C \
+          GIT_CONFIG_NOSYSTEM=1 \
+          GIT_CONFIG_GLOBAL=/dev/null \
+          GIT_CONFIG_SYSTEM=/dev/null \
+          GIT_CONFIG_COUNT=0 \
+          GIT_TERMINAL_PROMPT=0 \
+          GIT_NO_REPLACE_OBJECTS=1 \
+          "$GIT_BIN" ls-remote --tags "https://github.com/$action" 2>/dev/null
+      ); rc=$?
+      # git exits 128 for a dropped connection and a missing repository alike, so
+      # any failure is asked again before it is believed.
+      attempt=$((attempt + 1))
+      [ $rc -eq 0 ] || [ $attempt -ge 4 ] && break
+      echo "note: tag lookup for $action failed (exit $rc); asking again in $((attempt * 10))s." >&2
+      sleep $((attempt * 10))
+    done
     # Status first: a truncated transfer can exit non-zero with partial output,
     # and caching that half-map poisons every later lookup in this run.
     [ $rc -eq 0 ] || { echo "git ls-remote failed for $action (exit $rc)" >&2; return 1; }

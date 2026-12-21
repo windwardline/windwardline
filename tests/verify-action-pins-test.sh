@@ -22,6 +22,11 @@ if [ "$#" -ne 3 ] || [ "$1" != "ls-remote" ] || [ "$2" != "--tags" ]; then
   exit 97
 fi
 
+# $HOME is the auditor's private cache, one per run, so it can hold the count.
+printf 'x\n' >>"$HOME/ls-remote-calls"
+drops=$(cat "${0%/*}/../git-drops" 2>/dev/null || echo 0)
+[ "$(wc -l <"$HOME/ls-remote-calls")" -gt "$drops" ] || { echo 'fatal: unable to access' >&2; exit 128; }
+
 case "$3" in
   https://github.com/actions/checkout)
     for tag in v7.0.1 latest stable beta v7 v7.0; do
@@ -43,6 +48,13 @@ cat >"$TMP/bin/gh" <<'MOCK_GH'
 #!/bin/bash
 printf '%s\n' "$*" >>"$MOCK_GH_LOG"
 [ "${1:-}" = api ] || exit 96
+if [ "$(grep -cxF "$*" "$MOCK_GH_LOG")" -le "${MOCK_GH_DROPS:-0}" ]; then
+  case "${MOCK_GH_DROP:-}" in
+    body) printf '{"sha":"aaaa' ;;
+    refused) printf '{"message":"Not Found","status":"404"}' ;;
+  esac
+  exit 1
+fi
 case "${2:-}" in
   repos/windwardline/fixture/git/trees/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\?recursive=1)
     printf '%s\n' '{"sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","truncated":false,"tree":[{"path":".github/workflows/ci.yml","type":"blob","mode":"100644","sha":"cccccccccccccccccccccccccccccccccccccccc"}]}'
@@ -55,6 +67,10 @@ case "${2:-}" in
 esac
 MOCK_GH
 chmod +x "$TMP/bin/gh"
+
+# The auditor takes nothing from the environment, its retry waits included.
+printf '#!/bin/bash\nexit 0\n' >"$TMP/bin/sleep"
+chmod +x "$TMP/bin/sleep"
 
 passes=0
 failures=0
@@ -320,6 +336,32 @@ else
   record_result "$name" 0
   sed -n '1,100p' "$TMP/$name.out" | sed 's/^/  /'
 fi
+
+# A dropped connection or a body cut short is asked again; an answer is final.
+retry_case() {
+  local name=$1 drop=$2 drops=$3 git_drops=$4 expected_rc=$5 expected_calls=$6 rc calls
+  : >"$TMP/$name.gh"
+  printf '%s\n' "$git_drops" >"$TMP/git-drops"
+  printf 'fixture\t%s\n' "$PIN_SHA" | PATH="$TMP/bin:/opt/homebrew/bin:/usr/bin:/bin" \
+    HOME="$TMP/home" MOCK_GH_LOG="$TMP/$name.gh" MOCK_GH_DROP="$drop" MOCK_GH_DROPS="$drops" \
+    /bin/bash --noprofile --norc "$ROOT/scripts/verify-action-pins.sh" --snapshot-manifest - 1 \
+    >"$TMP/$name.out" 2>&1
+  rc=$?
+  printf '0\n' >"$TMP/git-drops"
+  calls=$(wc -l <"$TMP/$name.gh" | tr -d ' ')
+  if [ "$rc" -eq "$expected_rc" ] && [ "$calls" -eq "$expected_calls" ]; then
+    record_result "$name" 1
+  else
+    record_result "$name" 0 " (expected rc=$expected_rc after $expected_calls reads, got rc=$rc after $calls)"
+    sed -n '1,40p' "$TMP/$name.out" | sed 's/^/  /'
+  fi
+}
+retry_case dropped-read-is-retried connection 2 0 0 6
+retry_case cut-body-is-retried body 2 0 0 6
+retry_case unanswered-read-is-incomplete connection 99 0 2 4
+retry_case refusal-is-asked-once refused 99 0 2 1
+retry_case dropped-tag-lookup-is-retried connection 0 2 0 2
+retry_case unanswered-tag-lookup-is-incomplete connection 0 99 2 2
 
 printf '%s passed; %s failed\n' "$passes" "$failures"
 [ "$failures" -eq 0 ]
