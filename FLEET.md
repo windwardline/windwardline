@@ -1233,7 +1233,7 @@ script that runs nowhere else.
    fetch from the no-egress sandbox. Fork, missing-secret and bot-authored events skip. The
    predicate is the PR author, not the person who initiated a rerun. This
    pathway is advisory; deterministic gates and contracts enforce.
-4. **The done-gate** (workspace Stop hook) blocks a local session from finishing
+4. **The done-gate** (user-level Stop hook) blocks a local session from finishing
    while any repo it edited fails a gate that repo's own `AGENTS.md` declares —
    read from the `fleet-gates` block below, every `gate:` line, in order.
    `release:` and `cadence:` are not run here; they are declared so the boundary
@@ -1242,6 +1242,14 @@ script that runs nowhere else.
    gate that examined nothing must not report success. Each command is bounded
    by Ruby's `Timeout` around a process group rather than `timeout(1)`, which
    macOS does not ship.
+
+   It is registered in `~/.claude/settings.json`. Until 2026-12-25 it sat in the
+   workspace settings, which Claude Code reads only when a session starts in
+   `~/Projects`: none of 755 Stop events from sessions started in
+   `levelflow-cloud` ran it. An edit made through the shell also went
+   unrecorded. The marker now asks git what changed. ops
+   `tests/test_done_gate.py` holds both, and `scripts/permission-audit.sh`
+   fails when either hook is unregistered.
 
    **That is true as of 2026-09-01, and this line claimed it while it was
    false.** It ran `typecheck` or `check`, `lint`, and `test` or `test:run`

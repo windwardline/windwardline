@@ -12,7 +12,6 @@ fail=0
 say() { fail=1; printf '%s\n' "$*"; }
 
 G=/Users/peacock/.claude/settings.json
-W=/Users/peacock/Projects/.claude/settings.json
 
 FORBIDDEN='^Bash\((npm|npx|pnpm|pnpx|yarn|bun|bunx|node|deno|tsx|python[0-9]?|pip[0-9]?|uv|uvx|poetry|cargo|go|php|composer|make|just|turbo|vitest|jest|pytest|docker (build|compose|exec)|git config|sh|bash|zsh|eval|source):\*\)$'
 n=$(jq -r '.permissions.allow[]' "$G" 2>/dev/null | grep -cE "$FORBIDDEN")
@@ -43,8 +42,12 @@ jq -e '[.hooks.SessionStart[]?.hooks[]?.command] | any(test("settings-hygiene-gu
 # night of 2026-09-27. The prose rule in ~/AGENTS.md asks; this enforces it.
 jq -e '[.hooks.PreToolUse[]?.hooks[]?.command] | any(test("json-interpreter-guard"))' "$G" >/dev/null 2>&1 \
   || say "global hooks: json-interpreter guard not registered"
-jq -e '.hooks.Stop' "$W" >/dev/null 2>&1 \
-  || say "workspace hooks: done-gate Stop hook not registered"
+# User-level, not workspace: project settings load only from the folder a session
+# starts in, so a workspace registration gated no session started inside a repo.
+jq -e '[.hooks.Stop[]?.hooks[]?.command] | any(test("/done-gate\\.sh$"))' "$G" >/dev/null 2>&1 \
+  || say "global hooks: done-gate Stop hook not registered"
+jq -e '[.hooks.PostToolUse[]? | select(.matcher | split("|") | index("Bash")) | .hooks[]?.command] | any(test("/edited-marker\\.sh$"))' "$G" >/dev/null 2>&1 \
+  || say "global hooks: edited-marker not registered for Bash edits"
 
 # Local settings files: fence-defeating wildcards, mutation standing-allows,
 # and secret material. file:line only — content is never printed.
