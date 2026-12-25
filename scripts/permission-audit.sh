@@ -111,6 +111,17 @@ while IFS= read -r f; do
 done < <( { echo /Users/peacock/.claude/settings.local.json
             find /Users/peacock/Projects -maxdepth 5 -name settings.local.json -not -path '*/node_modules/*' 2>/dev/null; } )
 
+# Repositories whose sessions run sandboxed. The setting lives in an untracked
+# local file, so nothing but this read notices it go. A sandbox that may be
+# skipped when unavailable, or that commands may leave, is not one.
+# network.strictAllowlist is not read: Claude Code honours it only in user or
+# managed settings, so here an unlisted host asks first rather than failing.
+for r in proper-form thats-extra; do
+  jq -e '.sandbox | .enabled == true and .failIfUnavailable == true and .allowUnsandboxedCommands == false' \
+    "/Users/peacock/Projects/$r/.claude/settings.local.json" >/dev/null 2>&1 \
+    || say "$r: sandbox off or loosened in .claude/settings.local.json"
+done
+
 # House skills present
 for s in magic-link launch-registry mobile-density; do
   [ -f "/Users/peacock/.claude/skills/$s/SKILL.md" ] || say "missing house skill: $s"

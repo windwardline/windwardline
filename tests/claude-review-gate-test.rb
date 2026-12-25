@@ -14,10 +14,68 @@ class ClaudeReviewGateTest < Minitest::Test
   WORKFLOW = File.expand_path("../.github/workflows/claude-review.yml", __dir__)
 
   def gate_script(source = File.read(WORKFLOW))
+    step_script("k", source)
+  end
+
+  def step_script(id, source = File.read(WORKFLOW))
     steps = Psych.safe_load(source).dig("jobs", "gate", "steps")
-    runs = steps.map { |s| s["run"] }.compact
-    assert_equal 1, runs.length, "gate job must have exactly one run step"
-    runs.first
+    assert_equal %w[k spec], steps.map { |s| s["id"] }, "gate job must have exactly these steps"
+    steps.find { |s| s["id"] == id }["run"]
+  end
+
+  # Runs the spec step with a gh that answers from the arguments given.
+  def spec(title:, body:, files:, broken: false)
+    Dir.mktmpdir do |dir|
+      File.write(File.join(dir, "title"), title)
+      File.write(File.join(dir, "body"), body)
+      File.write(File.join(dir, "files"), files)
+      File.write(File.join(dir, "gh"), <<~SH, perm: 0o755)
+        #!/bin/sh
+        #{broken ? "exit 1" : ""}
+        case "$*" in
+          *files*) cat "#{dir}/files" ;;
+          *.title) cat "#{dir}/title" ;;
+          *) cat "#{dir}/body" ;;
+        esac
+      SH
+      out = File.join(dir, "output")
+      File.write(out, "")
+      env = {"PATH" => "#{dir}:#{ENV.fetch("PATH")}", "PULL" => "repos/x/y/pulls/1", "GITHUB_OUTPUT" => out}
+      log, status = Open3.capture2e(env, "bash", "-eo", "pipefail", "-c", step_script("spec"))
+      assert status.success?, log
+      File.read(out)[/^spec=(.*)$/, 1]
+    end
+  end
+
+  BIG = "300 src/a.ts\n101 src/b.ts\n"
+
+  def test_a_large_feature_without_a_spec_is_missing_one
+    ["", "Adds a thing.", "Spec: none", "Spec: none.", "The spec: docs/x.md is old", "Spec:"].each do |body|
+      assert_equal "missing", spec(title: "feat(ui): add a thing", body: body, files: BIG), body.inspect
+    end
+  end
+
+  def test_a_spec_or_a_reason_is_accepted
+    ["Intro.\r\n\r\nSpec: docs/specs/thing.md\r\nMore.", "Spec: https://example.com/doc",
+     "spec: none, a mechanical move of one module"].each do |body|
+      assert_equal "cited", spec(title: "feat!: add a thing", body: body, files: BIG), body.inspect
+    end
+  end
+
+  def test_only_large_features_need_one
+    assert_equal "not-needed", spec(title: "feat: small", body: "", files: "400 a.ts\n")
+    assert_equal "not-needed", spec(title: "fix: large", body: "", files: BIG)
+    assert_equal "not-needed", spec(title: "feature flags", body: "", files: BIG)
+    assert_equal "not-needed", spec(title: "feat: deps", body: "", files: "9000 package-lock.json\n9000 web/pnpm-lock.yaml\n5 a.ts\n")
+  end
+
+  def test_an_unreadable_pull_request_is_unknown_not_fine
+    assert_equal "unknown", spec(title: "feat: x", body: "", files: BIG, broken: true)
+  end
+
+  def test_the_review_is_told_the_measured_status
+    prompt = Psych.safe_load(File.read(WORKFLOW)).dig("jobs", "review", "steps").last.dig("with", "prompt")
+    assert_includes prompt, "${{ needs.gate.outputs.spec }}"
   end
 
   # gate(OAUTH, AUTHOR_TYPE) -> {"review" => ..., "cred" => ...}
