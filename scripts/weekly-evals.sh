@@ -66,8 +66,9 @@ for repo in $REPOS; do
   while IFS= read -r cmd; do
     if (cd "$copy" && bash -c "$cmd") >"$TMP/$repo.log" 2>&1 </dev/null; then
       ran=$((ran + 1)); echo "PASS        $repo: $cmd"
-    elif grep -qE '429 Rate limit reached' "$TMP/$repo.log"; then
-      # Groq's own wording. A spent allowance says nothing about the answers.
+    elif grep -qF '429 Rate limit reached' "$TMP/$repo.log" && ! grep -qF AssertionError "$TMP/$repo.log"; then
+      # Groq's own wording. A spent allowance says nothing about the answers,
+      # unless an answer was graded wrong before it ran out.
       unknown "$repo" "the shared Groq allowance is spent; run it tomorrow, not again today"
       tail -40 "$TMP/$repo.log"
     else

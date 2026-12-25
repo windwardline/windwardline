@@ -679,13 +679,14 @@ one line in its description: `Spec: <path or link>`, or `Spec: none` and the
 reason. The spec is written before the code and may be a page. The review
 workflow measures this on every pull request and reports a missing line as its
 first finding, which then needs an outcome like any other. It reports; it does
-not block.
+not block, so `scripts/fleet-conformance.sh` has nothing to check.
 
 ### AI features carry evals
 
 An app that calls a model declares its evals as a `release:` line ending in
 ` eval`. `scripts/weekly-evals.sh` runs every suite once a week from the owner's
-Mac, where the key already lives, and fails an app that has none. A health check
+Mac, where the key already lives, and fails an app that has none. That script
+enforces this section; `scripts/fleet-conformance.sh` does not repeat it. A health check
 proves the model answers; only an eval shows whether the answer is right.
 
 ### What the review lane costs

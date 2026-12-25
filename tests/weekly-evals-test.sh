@@ -27,6 +27,7 @@ repo plain '{"dependencies":{"zod":"1"}}' 'release: true'
 repo good "$SDK" 'release: true eval'
 repo wrong "$SDK" 'release: echo assertion-detail; false eval'
 repo limited "$SDK" 'release: echo "Error: 429 Rate limit reached for model x on requests per day (RPD): Limit 100, Used 100"; false eval'
+repo mixed "$SDK" 'release: echo "AssertionError: expected 1 to be 2"; echo "Error: 429 Rate limit reached for model x"; false eval'
 repo none "$SDK" 'release: npm run e2e'
 
 fail=0
@@ -47,6 +48,7 @@ check "a passing suite passes" 0 "PASS        good" --repos "plain good"
 check "a failing suite fails with its detail" 1 "assertion-detail" --repos "good wrong"
 check "a model with no evals fails" 1 "declares no eval" --repos "good none"
 check "a spent allowance is not a pass" 2 "allowance is spent" --repos "good limited"
+check "a limit does not hide a real failure" 1 "AssertionError" --repos "mixed"
 check "a missing checkout is not a pass" 2 "no checkout" --repos "good absent"
 check "nothing to run is not a pass" 2 "no eval suite ran" --repos "plain"
 check "listing runs nothing" 0 "EVAL        wrong" --list --repos "wrong"
