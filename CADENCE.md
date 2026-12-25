@@ -434,6 +434,13 @@ owner-decision items last. Its eight steps are the complete pathway named by
      removed and `~/.gemini/GEMINI.md` went with it; the canonical table in
      `~/AGENTS.md` is what sets the count, and a path leaves it only when its
      client leaves the machine.
+   - **Live-model evals** — run `scripts/weekly-evals.sh` once. It finds every
+     repo whose `package.json` carries a model SDK, fails one that declares no
+     eval, and runs each declared suite from `origin/main`. A round spends about
+     nine of the account's 100 daily Groq requests, which production shares, so
+     never repeat it the same day. Exit 1 is a finding: read the raw output
+     before changing a prompt, since the grader can be the fault. Exit 2 is
+     incomplete and never a pass.
    - `gh auth status` healthy.
 6. **Stray-repo sweep** — `.git` directories under `$HOME` outside
    `~/Projects` and client-internal zones; propose a safe move for any found.

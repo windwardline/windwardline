@@ -1,0 +1,57 @@
+#!/bin/bash
+# weekly-evals.sh against invented repositories: it must run what origin
+# declares, and never pass when it examined nothing or could not run.
+set -uo pipefail
+cd "$(dirname "$0")/.." || exit 2
+SCRIPT=$PWD/scripts/weekly-evals.sh
+T=$(mktemp -d)
+trap 'rm -rf "$T"' EXIT
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+mkdir -p "$T/bin" "$T/p"
+printf '#!/bin/sh\nexit "${FAKE_NPM:-0}"\n' >"$T/bin/npm"
+chmod +x "$T/bin/npm"
+export PATH="$T/bin:$PATH"
+
+repo() { # name, package.json body, fleet-gates line
+  local o="$T/o/$1"
+  mkdir -p "$o"
+  git init -q -b main "$o"
+  printf '%s\n' "$2" >"$o/package.json"
+  printf '# x\n\n```fleet-gates\ngate: true\n%s\n```\n' "$3" >"$o/AGENTS.md"
+  git -C "$o" add .
+  git -C "$o" -c user.name=t -c user.email=t@example.com commit -qm x
+  git clone -q "$o" "$T/p/$1"
+}
+SDK='{"dependencies":{"openai":"1"}}'
+repo plain '{"dependencies":{"zod":"1"}}' 'release: true'
+repo good "$SDK" 'release: true eval'
+repo wrong "$SDK" 'release: echo assertion-detail; false eval'
+repo limited "$SDK" 'release: echo "Error: 429 Rate limit reached for model x on requests per day (RPD): Limit 100, Used 100"; false eval'
+repo none "$SDK" 'release: npm run e2e'
+
+fail=0
+check() { # name, expected exit, expected text, args...
+  local name=$1 want=$2 text=$3 out got
+  shift 3
+  out=$(bash "$SCRIPT" --projects "$T/p" "$@" 2>&1)
+  got=$?
+  if [ "$got" = "$want" ] && grep -qF -- "$text" <<<"$out"; then
+    echo "ok   $name"
+  else
+    echo "FAIL $name: exit $got, wanted $want and '$text'"
+    echo "$out"
+    fail=1
+  fi
+}
+check "a passing suite passes" 0 "PASS        good" --repos "plain good"
+check "a failing suite fails with its detail" 1 "assertion-detail" --repos "good wrong"
+check "a model with no evals fails" 1 "declares no eval" --repos "good none"
+check "a spent allowance is not a pass" 2 "allowance is spent" --repos "good limited"
+check "a missing checkout is not a pass" 2 "no checkout" --repos "good absent"
+check "nothing to run is not a pass" 2 "no eval suite ran" --repos "plain"
+check "listing runs nothing" 0 "EVAL        wrong" --list --repos "wrong"
+FAKE_NPM=1 check "a failed install is not a pass" 2 "did not install" --repos "good"
+# The checkout may sit on another branch; origin's declaration is what counts.
+git -C "$T/p/good" checkout -q -b other && : >"$T/p/good/AGENTS.md"
+check "origin is read, not the checkout" 0 "PASS        good" --repos "good"
+exit "$fail"

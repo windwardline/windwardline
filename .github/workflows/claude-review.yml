@@ -42,6 +42,7 @@ jobs:
     outputs:
       cred: ${{ steps.k.outputs.cred }}
       review: ${{ steps.k.outputs.review }}
+      spec: ${{ steps.spec.outputs.spec }}
     steps:
       # claude-code-action refuses any non-human actor not on allowed_bots, so
       # a bot-authored PR (the OSV sweeper's windward-line-automerge[bot],
@@ -70,6 +71,30 @@ jobs:
           echo "review=$review" >> "$GITHUB_OUTPUT"
           echo "Review credential: $cred"
           echo "Review: $review ($reason)"
+      # FLEET.md, "A large feature cites its spec". Measured here so the review
+      # reports a fact rather than an impression. It reads the live pull request,
+      # because a re-run replays the original event with the old description.
+      # It never fails the job: an unreadable pull request is `unknown`.
+      - id: spec
+        if: steps.k.outputs.review == 'yes'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PULL: repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}
+        run: |
+          spec=unknown lines=unread
+          if title=$(gh api "$PULL" --jq .title) && body=$(gh api "$PULL" --jq '.body // ""') &&
+             files=$(gh api --paginate "$PULL/files?per_page=100" --jq '.[] | "\(.additions + .deletions) \(.filename)"'); then
+            lines=$(printf '%s\n' "$files" | awk '!/(package-lock\.json|pnpm-lock\.yaml|yarn\.lock)$/ { n += $1 } END { print n + 0 }')
+            if ! grep -qE '^feat(\([^)]*\))?!?:' <<<"$title" || [ "$lines" -le 400 ]; then
+              spec=not-needed
+            elif grep -qiE '^spec: +(https?://[^ ]+|[^ ]+\.md|none[^a-z]+[a-z].{11,})' <<<"$body"; then
+              spec=cited
+            else
+              spec=missing
+            fi
+          fi
+          echo "spec=$spec" >> "$GITHUB_OUTPUT"
+          echo "Spec: $spec (changed lines, lockfiles aside: $lines)"
 
   review:
     needs: gate
@@ -125,6 +150,13 @@ jobs:
             examples and HTML comments are not approvals. The deterministic checker catches known file and
             dependency markers; this review owns semantic deviations a marker
             cannot derive from repository state.
+
+            The gate measured this pull request's spec status as
+            `${{ needs.gate.outputs.spec }}`. If it is `missing`, make that your
+            first finding: a feature over 400 lines needs a line in the pull
+            request description reading `Spec: <path or link>`, or `Spec: none`
+            with the reason. If it is `cited`, check the diff against that spec
+            when it is in this repository. Otherwise do not mention it.
 
             Report only real findings: contract or fleet-standard violations,
             bugs, security issues, silent failures, missing or weakened tests,
