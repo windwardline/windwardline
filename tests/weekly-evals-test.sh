@@ -24,6 +24,8 @@ repo() { # name, package.json body, fleet-gates line
 }
 SDK='{"dependencies":{"openai":"1"}}'
 repo plain '{"dependencies":{"zod":"1"}}' 'release: true'
+repo script '{"scripts":{"ai":"x"},"dependencies":{"zod":"1"}}' 'release: true'
+repo broken '{"dependencies":' 'release: true'
 repo good "$SDK" 'release: true eval'
 repo wrong "$SDK" 'release: echo assertion-detail; false eval'
 repo limited "$SDK" 'release: echo "Error: 429 Rate limit reached for model x on requests per day (RPD): Limit 100, Used 100"; false eval'
@@ -51,6 +53,8 @@ check "a spent allowance is not a pass" 2 "allowance is spent" --repos "good lim
 check "a limit does not hide a real failure" 1 "AssertionError" --repos "mixed"
 check "a missing checkout is not a pass" 2 "no checkout" --repos "good absent"
 check "nothing to run is not a pass" 2 "no eval suite ran" --repos "plain"
+check "a script named ai is not a model" 0 "Examined 2" --repos "script good"
+check "an unreadable package file is not a pass" 2 "could not read" --repos "broken good"
 check "listing runs nothing" 0 "EVAL        wrong" --list --repos "wrong"
 FAKE_NPM=1 check "a failed install is not a pass" 2 "did not install" --repos "good"
 # The checkout may sit on another branch; origin's declaration is what counts.

@@ -686,7 +686,8 @@ not block, so `scripts/fleet-conformance.sh` has nothing to check.
 An app that calls a model declares its evals as a `release:` line ending in
 ` eval`. `scripts/weekly-evals.sh` runs every suite once a week from the owner's
 Mac, where the key already lives, and fails an app that has none. That script
-enforces this section; `scripts/fleet-conformance.sh` does not repeat it. A health check
+enforces this section, a recorded exception to the rule that this document and
+`scripts/fleet-conformance.sh` change together: one check, kept in one place. A health check
 proves the model answers; only an eval shows whether the answer is right.
 
 ### What the review lane costs

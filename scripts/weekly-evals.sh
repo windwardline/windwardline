@@ -30,12 +30,24 @@ if [ -z "$REPOS" ]; then
     || { echo "INCOMPLETE: could not list repositories" >&2; exit 2; }
 fi
 
-SDK='"(openai|groq-sdk|ai|@ai-sdk/[^"]+|@anthropic-ai/sdk)"[[:space:]]*:'
+SDK='^(openai|groq-sdk|ai|@ai-sdk/.+|@anthropic-ai/sdk)$'
 TMP=$(mktemp -d) || exit 2
 trap 'rm -rf "$TMP"' EXIT
 failed=0 incomplete=0 seen=0 ran=0
 bad() { failed=1; echo "FAIL        $1: $2"; }
 unknown() { incomplete=1; echo "INCOMPLETE  $1: $2"; }
+
+# 0: a package.json at $2 depends on a model SDK. 1: none does. 2: unreadable.
+calls_model() {
+  local files file found=1
+  files=$(git -C "$1" ls-tree -r --name-only "$2") || return 2
+  while IFS= read -r file; do
+    git -C "$1" show "$2:$file" | jq -e --arg re "$SDK" \
+      '(.dependencies // {}) + (.devDependencies // {}) | any(keys[]; test($re))' >/dev/null 2>&1
+    case $? in 0) found=0 ;; 1) ;; *) return 2 ;; esac
+  done < <(grep -E '(^|/)package\.json$' <<<"$files")
+  return "$found"
+}
 
 for repo in $REPOS; do
   seen=$((seen + 1))
@@ -46,7 +58,7 @@ for repo in $REPOS; do
   git -C "$dir" rev-parse -q --verify "$ref^{commit}" >/dev/null \
     || { unknown "$repo" "$ref does not resolve"; continue; }
 
-  git -C "$dir" grep -qE "$SDK" "$ref" -- '*package.json'; calls=$?
+  calls_model "$dir" "$ref"; calls=$?
   [ "$calls" -le 1 ] || { unknown "$repo" "could not read its package files"; continue; }
   evals=$(git -C "$dir" show "$ref:AGENTS.md" 2>/dev/null \
     | awk '/^```fleet-gates$/{o=1;next} o&&/^```$/{o=0} o&&/^release: .* eval$/{sub(/^release: /,"");print}')
@@ -68,7 +80,8 @@ for repo in $REPOS; do
       ran=$((ran + 1)); echo "PASS        $repo: $cmd"
     elif grep -qF '429 Rate limit reached' "$TMP/$repo.log" && ! grep -qF AssertionError "$TMP/$repo.log"; then
       # Groq's own wording. A spent allowance says nothing about the answers,
-      # unless an answer was graded wrong before it ran out.
+      # unless an answer was graded wrong before it ran out. Both suites grade
+      # with vitest's expect, whose failures print AssertionError.
       unknown "$repo" "the shared Groq allowance is spent; run it tomorrow, not again today"
       tail -40 "$TMP/$repo.log"
     else
