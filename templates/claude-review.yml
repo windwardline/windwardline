@@ -18,3 +18,25 @@ jobs:
     uses: windwardline/windwardline/.github/workflows/claude-review.yml@main
     secrets:
       CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+
+  # Required by every ruleset, so a merge waits for the review to end. It passes
+  # however the review ended, findings and failures included. always() keeps it
+  # reporting where the review is skipped; a skipped required check would count
+  # as a pass, and a missing one would block the pull request for good.
+  review-finished:
+    name: Review finished
+    needs: review
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Report how the review ended
+        env:
+          RESULT: ${{ needs.review.result }}
+        run: |
+          echo "Review ended: $RESULT" | tee -a "$GITHUB_STEP_SUMMARY"
+          case "$RESULT" in
+            success|skipped) ;;
+            *) echo "::warning::The review did not complete ($RESULT). Nothing reviewed this commit." ;;
+          esac

@@ -214,7 +214,8 @@ enforces it now:
   eligible same-repo PR events only when
   `github.event.pull_request.user.login` — the PR author, stable across manual
   reruns — is not `dependabot[bot]` and `github.base_ref` equals
-  `github.event.repository.default_branch`. Fork, missing-secret and bot-authored
+  `github.event.repository.default_branch`. Its second job, `Review finished`,
+  always reports and is a required check. Fork, missing-secret and bot-authored
   events skip; the reusable's gate admits only a `User` author, since the
   review action refuses every non-human actor.
   The reusable
@@ -655,6 +656,15 @@ the conformance checker, and repo operating contracts decide whether work may
 land. "Wait for a clean round" is not a merge criterion unless the owner makes
 it one. Rounds that never converge to zero are evidence about the loop, not a
 reason to keep looping.
+
+**A merge waits for the review to end, and the author reads it first
+(owner-ruled 2026-12-25).** On 29 of 56 sampled pull requests the review finished
+after the merge, and three of its findings were still open. `Review finished`, a
+job in the review caller, is now a required check in every ruleset. It passes
+however the review ended, a failure included, so an exhausted usage limit cannot
+freeze the fleet. The check holds the merge; it cannot make anyone read. So arm
+auto-merge only after the review has ended and every finding has an outcome:
+fixed in the pull request, or declined with a reason in a reply there.
 
 **The review lane bills the owner's Claude subscription, not separate credits.**
 Every push to an open PR spends the same budget the working session draws on.
@@ -1232,7 +1242,8 @@ script that runs nowhere else.
    checks out `FLEET.md` before the review action; it never orders a network
    fetch from the no-egress sandbox. Fork, missing-secret and bot-authored events skip. The
    predicate is the PR author, not the person who initiated a rerun. This
-   pathway is advisory; deterministic gates and contracts enforce.
+   pathway is advisory; deterministic gates and contracts enforce. Only its
+   ending is a gate: the checker requires `Review finished` in every ruleset.
 4. **The done-gate** (user-level Stop hook) blocks a local session from finishing
    while any repo it edited fails a gate that repo's own `AGENTS.md` declares.
    It reads every `gate:` line in the `fleet-gates` block below, in order.

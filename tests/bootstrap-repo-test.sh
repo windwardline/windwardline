@@ -332,9 +332,9 @@ case "$1 ${2:-}" in
       if [ "${BOOTSTRAP_TEST_BAD_ADVISORY:-0}" = 1 ]; then
         printf '[{"check_runs":[{"name":"verify","status":"completed","conclusion":"success","app":{"id":15368}},{"name":"Semgrep CE","status":"completed","conclusion":"success","app":{"id":15368}},{"name":"Secret scan","status":"completed","conclusion":"success","app":{"id":15368}},{"name":"review","status":"completed","conclusion":"success","app":{"id":15368}},{"name":"dependabot-auto-merge","status":"completed","conclusion":"skipped","app":{"id":15368}}]}]\n'
       elif [[ "$*" == *'fixture-production'* ]]; then
-        printf '[{"check_runs":[{"name":"verify","status":"completed","conclusion":"success","app":{"id":15368}},{"name":"Semgrep CE","status":"completed","conclusion":"success","app":{"id":15368}},{"name":"Secret scan","status":"completed","conclusion":"success","app":{"id":15368}},{"name":"Headers live","status":"completed","conclusion":"skipped","app":{"id":15368}},{"name":"review / gate","status":"completed","conclusion":"success","app":{"id":15368}},{"name":"review / review","status":"completed","conclusion":"skipped","app":{"id":15368}},{"name":"dependabot-auto-merge","status":"completed","conclusion":"skipped","app":{"id":15368}}]}]\n'
+        printf '[{"check_runs":[{"name":"verify","status":"completed","conclusion":"success","app":{"id":15368}},{"name":"Semgrep CE","status":"completed","conclusion":"success","app":{"id":15368}},{"name":"Secret scan","status":"completed","conclusion":"success","app":{"id":15368}},{"name":"Headers live","status":"completed","conclusion":"skipped","app":{"id":15368}},{"name":"review / gate","status":"completed","conclusion":"success","app":{"id":15368}},{"name":"review / review","status":"completed","conclusion":"skipped","app":{"id":15368}},{"name":"Review finished","status":"completed","conclusion":"success","app":{"id":15368}},{"name":"dependabot-auto-merge","status":"completed","conclusion":"skipped","app":{"id":15368}}]}]\n'
       else
-        printf '[{"check_runs":[{"name":"verify","status":"completed","conclusion":"success","app":{"id":15368}},{"name":"Semgrep CE","status":"completed","conclusion":"success","app":{"id":15368}},{"name":"Secret scan","status":"completed","conclusion":"success","app":{"id":15368}},{"name":"review / gate","status":"completed","conclusion":"success","app":{"id":15368}},{"name":"review / review","status":"completed","conclusion":"skipped","app":{"id":15368}},{"name":"dependabot-auto-merge","status":"completed","conclusion":"skipped","app":{"id":15368}}]}]\n'
+        printf '[{"check_runs":[{"name":"verify","status":"completed","conclusion":"success","app":{"id":15368}},{"name":"Semgrep CE","status":"completed","conclusion":"success","app":{"id":15368}},{"name":"Secret scan","status":"completed","conclusion":"success","app":{"id":15368}},{"name":"review / gate","status":"completed","conclusion":"success","app":{"id":15368}},{"name":"review / review","status":"completed","conclusion":"skipped","app":{"id":15368}},{"name":"Review finished","status":"completed","conclusion":"success","app":{"id":15368}},{"name":"dependabot-auto-merge","status":"completed","conclusion":"skipped","app":{"id":15368}}]}]\n'
       fi
     elif [[ "$*" == *'/rulesets?'* ]]; then
       # One page, no rulesets: the raw slurped shape, which the caller must
@@ -2001,7 +2001,7 @@ if PATH="$TMP/hostile-bin:/usr/bin:/bin" \
      [.rules[].type] == ["required_status_checks","required_linear_history","non_fast_forward"] and
      .rules[0].parameters.strict_required_status_checks_policy == false and
      .rules[0].parameters.do_not_enforce_on_create == false and
-     [.rules[0].parameters.required_status_checks[].context] == ["verify","Semgrep CE","Secret scan"] and
+     [.rules[0].parameters.required_status_checks[].context] == ["verify","Semgrep CE","Secret scan","Review finished"] and
      all(.rules[0].parameters.required_status_checks[]; .integration_id == 15368) and
      ([.rules[0].parameters.required_status_checks[].context] | index("dependabot-auto-merge")) == null
    ' "$TMP/ruleset.json" >/dev/null &&
@@ -2034,7 +2034,7 @@ if run_bootstrap --manifest "$TMP/production.json" >"$TMP/production.out" 2>&1 &
    grep -q 'Bootstrap complete: windwardline/fixture-production' "$TMP/production.out" &&
    jq -e '
      [.rules[0].parameters.required_status_checks[].context] ==
-       ["verify","Semgrep CE","Secret scan"] and
+       ["verify","Semgrep CE","Secret scan","Review finished"] and
      all(.rules[0].parameters.required_status_checks[]; .integration_id == 15368)
    ' "$TMP/ruleset.json" >/dev/null; then
   ok 'production bootstrap keeps Headers live postmerge while requiring only PR-running gates'

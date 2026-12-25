@@ -52,9 +52,9 @@ ALT_HOST_FILES="netlify.toml fly.toml render.yaml railway.json"
 # Exact bytes of templates/claude-review.yml. This is a behavior lock, not a
 # floating pointer: changing the caller requires changing its canonical file,
 # this expected blob, and every fleet copy in one reviewed rollout.
-EXPECTED_REVIEW_CALLER_SHA="d2ef3e401767662eacf7f78cbe7c4f5e71eeeb6d"
+EXPECTED_REVIEW_CALLER_SHA="29754dab1a014a0e69ef4a5cfd3f314ba462ff77"
 # The same file with its `uses:` line set to ./.github/workflows/claude-review.yml.
-EXPECTED_HOME_REVIEW_CALLER_SHA="c59799236d9d155928bda76a36da4114a5c419ca"
+EXPECTED_HOME_REVIEW_CALLER_SHA="af84f444f0e9dc0093091038739a682b6426570f"
 # Seconds between retries of a read GitHub never answered.
 RETRY_DELAYS=${FLEET_RETRY_DELAYS:-5 15 30 60 60}
 # Every REST read goes through this status-preserving boundary. `gh api` returns
@@ -1227,9 +1227,11 @@ $rows"
   while IFS=$'\t' read -r run_id run_path; do
     [ -n "$run_id" ] || continue
     workflow_path=${run_path%%@*}
+    review_run=0
     case "$workflow_path" in
-      .github/workflows/claude-review.yml|.github/workflows/dependabot-auto-merge.yml) continue ;;
-      "$HOME_REVIEW_CALLER") [ "$repo" != windwardline ] || continue ;;
+      .github/workflows/dependabot-auto-merge.yml) continue ;;
+      .github/workflows/claude-review.yml) review_run=1 ;;
+      "$HOME_REVIEW_CALLER") [ "$repo" != windwardline ] || review_run=1 ;;
     esac
     job_page=1
     run_job_total=0
@@ -1270,6 +1272,11 @@ $rows"
         [ -n "$name" ] || continue
         run_job_names="$run_job_names
 $name"
+        # Advisory only inside the review workflow itself. Its other job,
+        # "Review finished", is a gate like any other.
+        if [ "$review_run" -eq 1 ]; then
+          case "$name" in review|"review / "*) continue ;; esac
+        fi
         sampled_job_names="$sampled_job_names
 $name"
         case "$name:$conclusion" in
@@ -1899,7 +1906,7 @@ EOF
       done
       IFS=$oldifs
     fi
-    for required_context in "Semgrep CE" "Secret scan"; do
+    for required_context in "Semgrep CE" "Secret scan" "Review finished"; do
       printf '%s\n' "$ctx" | grep -Fqx -- "$required_context" \
         || drift="$drift ruleset-lacks:${required_context// /_}"
     done
@@ -1920,7 +1927,8 @@ EOF
   # from workflow runs filtered to event == pull_request — a dispatch or
   # schedule run against the same SHA must not poison the sample (it did, on
   # the 2026-08-04 cadence run's own verification dispatch). The advisory
-  # review ("review / *") is excluded by design, and so is
+  # review's own jobs ("review / *") are excluded by design, though "Review
+  # finished" beside them is required, and so is
   # "dependabot-auto-merge": it skips on human PRs but succeeds on Dependabot
   # ones, so the sample sees it precisely when the latest merged PR came from
   # Dependabot. Requiring it would be backwards — it is the thing doing the

@@ -57,7 +57,7 @@ cannot replace that helper. It requires the exact fleet jobs, exact root
 permissions, and least-privilege job
 permissions, rejects caller-supplied credential-context reads, and keeps the
 live header probe, advisory review, and auto-merge jobs out of
-`required_checks`. App-class
+`required_checks`. The bootstrap adds `Review finished` to the ruleset itself. App-class
 repositories also supply their package scripts, lockfile, header contract test,
 and seven-header Vercel contract.
 

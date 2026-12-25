@@ -805,7 +805,8 @@ printf '%s' "$checks_json" | jq -e \
 # The manifest-derived required list is complete only if the actual GitHub
 # Actions population contains no other PR job. A bootstrap PR has no repository
 # secrets yet, so the canonical reusable review emits one successful gate and
-# one skipped review; the Dependabot-only lane is skipped. Require all three by
+# one skipped review, and its caller one "Review finished"; the Dependabot-only
+# lane is skipped. Require all four by
 # exact rendered check name. Deploy-platform Apps are excluded by App identity,
 # as required by the fleet standard.
 printf '%s' "$checks_json" | jq -e \
@@ -815,6 +816,7 @@ printf '%s' "$checks_json" | jq -e \
   --argjson advisory_base '{
       "review / gate": "success",
       "review / review": "skipped",
+      "Review finished": "success",
       "dependabot-auto-merge": "skipped"
     }' '
     ([.[].check_runs[] | select(.app.id == $app)] // []) as $actions |
@@ -845,6 +847,8 @@ ruleset_count=$(gh api --paginate --slurp "repos/$full_repository/rulesets?per_p
   || die "existing rulesets could not be enumerated"
 [ "$ruleset_count" -eq 0 ] || die "main-requires-green-ci already exists; refusing a duplicate"
 
+# "Review finished" comes from the bootstrap-owned review caller, not from the
+# manifest, so it is added here. It makes a merge wait for the review to end.
 jq -n \
   --argjson checks "$(jq '.required_checks' "$tmp/plan.json")" \
   --argjson app "$actions_app_id" '
@@ -860,7 +864,7 @@ jq -n \
         parameters: {
           strict_required_status_checks_policy: false,
           do_not_enforce_on_create: false,
-          required_status_checks: [$checks[] | {context: ., integration_id: $app}]
+          required_status_checks: [($checks + ["Review finished"])[] | {context: ., integration_id: $app}]
         }
       },
       {type: "required_linear_history"},
