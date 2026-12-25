@@ -667,7 +667,10 @@ job in the review caller, is now a required check in every ruleset. It passes
 however the review ended, a failure included, so an exhausted usage limit cannot
 freeze the fleet. The check holds the merge; it cannot make anyone read. So arm
 auto-merge only after the review has ended and every finding has an outcome:
-fixed in the pull request, or declined with a reason in a reply there.
+fixed in the pull request, or declined with a reason in a reply there. A review
+that failed was not a review: re-run it, or say in the pull request why the change
+merges without one. Dependabot pull requests skip the review and merge on the
+other gates.
 
 **The review lane bills the owner's Claude subscription, not separate credits.**
 Every push to an open PR spends the same budget the working session draws on.
@@ -1202,9 +1205,10 @@ script that runs nowhere else.
    abort because their conclusions are not final. Skipped names
    remain in the inverse membership set: every required context must be a
    sampled Actions job, so an external deploy check cannot hide behind a new
-   provider name. Jobs are excluded only when their run path is the actual
-   advisory review or auto-merge workflow; a similarly named job elsewhere is
-   still a gate candidate. Dispatch and schedule runs are not part of the sample. Zero PR, run,
+   provider name. Jobs are excluded only when their run path is the auto-merge
+   workflow, or when they are `review` or `review / *` jobs in the actual review
+   workflow. `Review finished` in that workflow is a gate candidate, and so is a
+   similarly named job elsewhere. Dispatch and schedule runs are not part of the sample. Zero PR, run,
    job, expected-scan, update-lane, or repository populations abort.
 
    It checks the Levelflow handoff's fenced §6b prompt structurally against the
