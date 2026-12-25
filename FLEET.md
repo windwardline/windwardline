@@ -1234,8 +1234,8 @@ script that runs nowhere else.
    predicate is the PR author, not the person who initiated a rerun. This
    pathway is advisory; deterministic gates and contracts enforce.
 4. **The done-gate** (user-level Stop hook) blocks a local session from finishing
-   while any repo it edited fails a gate that repo's own `AGENTS.md` declares —
-   read from the `fleet-gates` block below, every `gate:` line, in order.
+   while any repo it edited fails a gate that repo's own `AGENTS.md` declares.
+   It reads every `gate:` line in the `fleet-gates` block below, in order.
    `release:` and `cadence:` are not run here; they are declared so the boundary
    is stated rather than inferred from silence. A repo with no `AGENTS.md` is
    skipped and said so; a repo with a contract but no block fails, because a
@@ -1244,7 +1244,7 @@ script that runs nowhere else.
    macOS does not ship.
 
    It is registered in `~/.claude/settings.json`. Until 2026-12-25 it sat in the
-   workspace settings, which Claude Code reads only when a session starts in
+   workspace file, which Claude Code reads only when a session starts in
    `~/Projects`: none of 755 Stop events from sessions started in
    `levelflow-cloud` ran it. An edit made through the shell also went
    unrecorded. The marker now asks git what changed. ops
