@@ -60,6 +60,37 @@ class ClaudeReviewGateTest < Minitest::Test
     assert_equal "needs.gate.outputs.review == 'yes'", cond
   end
 
+  CALLERS = %w[templates/claude-review.yml .github/workflows/claude-review-caller.yml].map do |path|
+    File.expand_path("../#{path}", __dir__)
+  end
+
+  # A required check that is skipped counts as a pass, and one that never
+  # reports blocks for good, so this job must run whatever the review did.
+  def test_review_finished_always_reports_after_the_review
+    CALLERS.each do |path|
+      job = Psych.safe_load(File.read(path)).dig("jobs", "review-finished")
+      assert_equal "Review finished", job["name"], path
+      assert_equal "review", job["needs"], path
+      assert_equal "${{ always() }}", job["if"], path
+      assert_equal({}, job["permissions"], path)
+    end
+  end
+
+  def test_review_finished_passes_however_the_review_ended_and_says_so
+    CALLERS.each do |path|
+      script = Psych.safe_load(File.read(path)).dig("jobs", "review-finished", "steps", 0, "run")
+      %w[success skipped failure cancelled].each do |result|
+        Dir.mktmpdir do |dir|
+          env = {"RESULT" => result, "GITHUB_STEP_SUMMARY" => File.join(dir, "summary")}
+          log, status = Open3.capture2e(env, "bash", "-eo", "pipefail", "-c", script)
+          assert status.success?, "#{result}: #{log}"
+          assert_equal %w[failure cancelled].include?(result), log.include?("::warning::"), result
+          assert_includes File.read(env["GITHUB_STEP_SUMMARY"]), result
+        end
+      end
+    end
+  end
+
   # Mutation: without the author check a bot PR would reach the action and fail.
   BOT_CHECK = '[ "$AUTHOR_TYPE" = "User" ]'
   def test_mutation_without_author_check_reviews_bots

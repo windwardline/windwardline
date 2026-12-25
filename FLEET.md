@@ -214,7 +214,8 @@ enforces it now:
   eligible same-repo PR events only when
   `github.event.pull_request.user.login` — the PR author, stable across manual
   reruns — is not `dependabot[bot]` and `github.base_ref` equals
-  `github.event.repository.default_branch`. Fork, missing-secret and bot-authored
+  `github.event.repository.default_branch`. Its second job, `Review finished`,
+  always reports and is a required check. Fork, missing-secret and bot-authored
   events skip; the reusable's gate admits only a `User` author, since the
   review action refuses every non-human actor.
   The reusable
@@ -291,8 +292,11 @@ enforces it now:
   by job name; workflow path, trigger, and matrix identity are not part of the
   ruleset key. Duplicate job names within a sampled run are therefore drift,
   but App binding must never be described as workflow identity. The advisory
-  review and auto-merge job are never required checks. Neither is `Headers
-  live`: it remains mandatory on post-merge pushes and the daily schedule, but
+  review's own `review / *` jobs and the auto-merge job are never required
+  checks; `Review finished`, which reports only that the review ended, always is.
+  It joins a ruleset only after that repo's caller has landed, since a required
+  check that nothing reports blocks every pull request. `Headers live` is never
+  required: it remains mandatory on post-merge pushes and the daily schedule, but
   a deployment-propagation probe cannot gate the pull request whose merge
   produces that deployment.
 
@@ -655,6 +659,18 @@ the conformance checker, and repo operating contracts decide whether work may
 land. "Wait for a clean round" is not a merge criterion unless the owner makes
 it one. Rounds that never converge to zero are evidence about the loop, not a
 reason to keep looping.
+
+**A merge waits for the review to end, and the author reads it first
+(owner-ruled 2026-12-25).** On 29 of 56 sampled pull requests the review finished
+after the merge, and three of its findings were still open. `Review finished`, a
+job in the review caller, is now a required check in every ruleset. It passes
+however the review ended, a failure included, so an exhausted usage limit cannot
+freeze the fleet. The check holds the merge; it cannot make anyone read. So arm
+auto-merge only after the review has ended and every finding has an outcome:
+fixed in the pull request, or declined with a reason in a reply there. A review
+that failed was not a review: re-run it, or say in the pull request why the change
+merges without one. Dependabot pull requests skip the review and merge on the
+other gates.
 
 **The review lane bills the owner's Claude subscription, not separate credits.**
 Every push to an open PR spends the same budget the working session draws on.
@@ -1189,9 +1205,10 @@ script that runs nowhere else.
    abort because their conclusions are not final. Skipped names
    remain in the inverse membership set: every required context must be a
    sampled Actions job, so an external deploy check cannot hide behind a new
-   provider name. Jobs are excluded only when their run path is the actual
-   advisory review or auto-merge workflow; a similarly named job elsewhere is
-   still a gate candidate. Dispatch and schedule runs are not part of the sample. Zero PR, run,
+   provider name. Jobs are excluded only when their run path is the auto-merge
+   workflow, or when they are `review` or `review / *` jobs in the actual review
+   workflow. `Review finished` in that workflow is a gate candidate, and so is a
+   similarly named job elsewhere. Dispatch and schedule runs are not part of the sample. Zero PR, run,
    job, expected-scan, update-lane, or repository populations abort.
 
    It checks the Levelflow handoff's fenced §6b prompt structurally against the
@@ -1232,7 +1249,8 @@ script that runs nowhere else.
    checks out `FLEET.md` before the review action; it never orders a network
    fetch from the no-egress sandbox. Fork, missing-secret and bot-authored events skip. The
    predicate is the PR author, not the person who initiated a rerun. This
-   pathway is advisory; deterministic gates and contracts enforce.
+   pathway is advisory; deterministic gates and contracts enforce. Only its
+   ending is a gate: the checker requires `Review finished` in every ruleset.
 4. **The done-gate** (user-level Stop hook) blocks a local session from finishing
    while any repo it edited fails a gate that repo's own `AGENTS.md` declares.
    It reads every `gate:` line in the `fleet-gates` block below, in order.

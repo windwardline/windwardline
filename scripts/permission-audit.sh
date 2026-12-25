@@ -46,7 +46,8 @@ jq -e '[.hooks.PreToolUse[]?.hooks[]?.command] | any(test("json-interpreter-guar
 # starts in, so a workspace registration gated no session started inside a repo.
 jq -e '[.hooks.Stop[]?.hooks[]?.command] | any(test("/done-gate\\.sh$"))' "$G" >/dev/null 2>&1 \
   || say "global hooks: done-gate Stop hook not registered"
-jq -e '[.hooks.PostToolUse[]? | select(.matcher | split("|") | index("Bash")) | .hooks[]?.command] | any(test("/edited-marker\\.sh$"))' "$G" >/dev/null 2>&1 \
+# No matcher, or "*", means every tool, Bash included.
+jq -e '[.hooks.PostToolUse[]? | select((.matcher // "") as $m | $m == "" or $m == "*" or ($m | split("|") | index("Bash"))) | .hooks[]?.command] | any(test("/edited-marker\\.sh$"))' "$G" >/dev/null 2>&1 \
   || say "global hooks: edited-marker not registered for Bash edits"
 
 # Local settings files: fence-defeating wildcards, mutation standing-allows,

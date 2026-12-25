@@ -702,27 +702,31 @@ JSON
 ruleset_body() {
   if [ "$MOCK_SCENARIO" = bad_ruleset ]; then
     cat <<'JSON'
-{"name":"main-requires-green-ci","enforcement":"evaluate","target":"tag","conditions":{"ref_name":{"include":["refs/heads/main"],"exclude":["refs/heads/release"]}},"bypass_actors":[],"rules":[{"type":"required_status_checks","parameters":{"strict_required_status_checks_policy":true,"required_status_checks":[{"context":"CI"},{"context":"Semgrep CE"},{"context":"Secret scan"},{"context":"Dependency scan / osv-scan"},{"context":"dependabot-auto-merge"},{"context":"review / review"},{"context":"Vercel"}]}},{"type":"required_linear_history"}]}
+{"name":"main-requires-green-ci","enforcement":"evaluate","target":"tag","conditions":{"ref_name":{"include":["refs/heads/main"],"exclude":["refs/heads/release"]}},"bypass_actors":[],"rules":[{"type":"required_status_checks","parameters":{"strict_required_status_checks_policy":true,"required_status_checks":[{"context":"CI"},{"context":"Semgrep CE"},{"context":"Secret scan"},{"context":"Review finished"},{"context":"Dependency scan / osv-scan"},{"context":"dependabot-auto-merge"},{"context":"review / review"},{"context":"Vercel"}]}},{"type":"required_linear_history"}]}
 JSON
   elif [ "$MOCK_SCENARIO" = missing_force_push_rule ]; then
     cat <<'JSON'
-{"name":"main-requires-green-ci","enforcement":"active","target":"branch","conditions":{"ref_name":{"include":["~DEFAULT_BRANCH"],"exclude":[]}},"bypass_actors":[],"rules":[{"type":"required_status_checks","parameters":{"strict_required_status_checks_policy":false,"required_status_checks":[{"context":"CI"},{"context":"Semgrep CE"},{"context":"Secret scan"},{"context":"Dependency scan / osv-scan"}]}},{"type":"required_linear_history"}]}
+{"name":"main-requires-green-ci","enforcement":"active","target":"branch","conditions":{"ref_name":{"include":["~DEFAULT_BRANCH"],"exclude":[]}},"bypass_actors":[],"rules":[{"type":"required_status_checks","parameters":{"strict_required_status_checks_policy":false,"required_status_checks":[{"context":"CI"},{"context":"Semgrep CE"},{"context":"Secret scan"},{"context":"Review finished"},{"context":"Dependency scan / osv-scan"}]}},{"type":"required_linear_history"}]}
+JSON
+  elif [ "$MOCK_SCENARIO" = review_finished_unrequired ]; then
+    cat <<'JSON'
+{"name":"main-requires-green-ci","enforcement":"active","target":"branch","conditions":{"ref_name":{"include":["~DEFAULT_BRANCH"],"exclude":[]}},"bypass_actors":[],"rules":[{"type":"required_status_checks","parameters":{"strict_required_status_checks_policy":false,"required_status_checks":[{"context":"CI"},{"context":"Semgrep CE"},{"context":"Secret scan"},{"context":"Dependency scan / osv-scan"}]}},{"type":"required_linear_history"},{"type":"non_fast_forward"}]}
 JSON
   elif [ "$MOCK_SCENARIO" = headers_required_context ]; then
     cat <<'JSON'
-{"name":"main-requires-green-ci","enforcement":"active","target":"branch","conditions":{"ref_name":{"include":["~DEFAULT_BRANCH"],"exclude":[]}},"bypass_actors":[],"rules":[{"type":"required_status_checks","parameters":{"strict_required_status_checks_policy":false,"required_status_checks":[{"context":"CI"},{"context":"Semgrep CE"},{"context":"Secret scan"},{"context":"Dependency scan / osv-scan"},{"context":"Headers live"}]}},{"type":"required_linear_history"},{"type":"non_fast_forward"}]}
+{"name":"main-requires-green-ci","enforcement":"active","target":"branch","conditions":{"ref_name":{"include":["~DEFAULT_BRANCH"],"exclude":[]}},"bypass_actors":[],"rules":[{"type":"required_status_checks","parameters":{"strict_required_status_checks_policy":false,"required_status_checks":[{"context":"CI"},{"context":"Semgrep CE"},{"context":"Secret scan"},{"context":"Review finished"},{"context":"Dependency scan / osv-scan"},{"context":"Headers live"}]}},{"type":"required_linear_history"},{"type":"non_fast_forward"}]}
 JSON
   elif [ "$MOCK_SCENARIO" = external_required_context ]; then
     cat <<'JSON'
-{"name":"main-requires-green-ci","enforcement":"active","target":"branch","conditions":{"ref_name":{"include":["~DEFAULT_BRANCH"],"exclude":[]}},"bypass_actors":[],"rules":[{"type":"required_status_checks","parameters":{"strict_required_status_checks_policy":false,"required_status_checks":[{"context":"CI"},{"context":"Semgrep CE"},{"context":"Secret scan"},{"context":"Dependency scan / osv-scan"},{"context":"Acme Deploy"}]}},{"type":"required_linear_history"},{"type":"non_fast_forward"}]}
+{"name":"main-requires-green-ci","enforcement":"active","target":"branch","conditions":{"ref_name":{"include":["~DEFAULT_BRANCH"],"exclude":[]}},"bypass_actors":[],"rules":[{"type":"required_status_checks","parameters":{"strict_required_status_checks_policy":false,"required_status_checks":[{"context":"CI"},{"context":"Semgrep CE"},{"context":"Secret scan"},{"context":"Review finished"},{"context":"Dependency scan / osv-scan"},{"context":"Acme Deploy"}]}},{"type":"required_linear_history"},{"type":"non_fast_forward"}]}
 JSON
   elif [ "$MOCK_SCENARIO" = skipped_required_context ]; then
     cat <<'JSON'
-{"name":"main-requires-green-ci","enforcement":"active","target":"branch","conditions":{"ref_name":{"include":["~DEFAULT_BRANCH"],"exclude":[]}},"bypass_actors":[],"rules":[{"type":"required_status_checks","parameters":{"strict_required_status_checks_policy":false,"required_status_checks":[{"context":"CI"},{"context":"Semgrep CE"},{"context":"Secret scan"},{"context":"Dependency scan / osv-scan"},{"context":"Optional platform"}]}},{"type":"required_linear_history"},{"type":"non_fast_forward"}]}
+{"name":"main-requires-green-ci","enforcement":"active","target":"branch","conditions":{"ref_name":{"include":["~DEFAULT_BRANCH"],"exclude":[]}},"bypass_actors":[],"rules":[{"type":"required_status_checks","parameters":{"strict_required_status_checks_policy":false,"required_status_checks":[{"context":"CI"},{"context":"Semgrep CE"},{"context":"Secret scan"},{"context":"Review finished"},{"context":"Dependency scan / osv-scan"},{"context":"Optional platform"}]}},{"type":"required_linear_history"},{"type":"non_fast_forward"}]}
 JSON
   else
     cat <<'JSON'
-{"name":"main-requires-green-ci","enforcement":"active","target":"branch","conditions":{"ref_name":{"include":["~DEFAULT_BRANCH"],"exclude":[]}},"bypass_actors":[],"rules":[{"type":"required_status_checks","parameters":{"strict_required_status_checks_policy":false,"required_status_checks":[{"context":"CI"},{"context":"Semgrep CE"},{"context":"Secret scan"},{"context":"Dependency scan / osv-scan"}]}},{"type":"required_linear_history"},{"type":"non_fast_forward"}]}
+{"name":"main-requires-green-ci","enforcement":"active","target":"branch","conditions":{"ref_name":{"include":["~DEFAULT_BRANCH"],"exclude":[]}},"bypass_actors":[],"rules":[{"type":"required_status_checks","parameters":{"strict_required_status_checks_policy":false,"required_status_checks":[{"context":"CI"},{"context":"Semgrep CE"},{"context":"Secret scan"},{"context":"Review finished"},{"context":"Dependency scan / osv-scan"}]}},{"type":"required_linear_history"},{"type":"non_fast_forward"}]}
 JSON
   fi
 }
@@ -1079,7 +1083,7 @@ case "$endpoint" in
     esac
     ;;
   repos/windwardline/windwardline/contents/templates/claude-review.yml*)
-    review_sha=d2ef3e401767662eacf7f78cbe7c4f5e71eeeb6d
+    review_sha=29754dab1a014a0e69ef4a5cfd3f314ba462ff77
     [ "$MOCK_SCENARIO" = review_canonical_drift ] && review_sha=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
     [ "$MOCK_SCENARIO" = review_canonical_refused ] && { emit 403 '{"message":"Forbidden"}'; exit $?; }
     emit 200 "{\"sha\":\"$review_sha\",\"content\":\"WA==\"}"
@@ -1192,7 +1196,7 @@ case "$endpoint" in
     fi
     ;;
   repos/windwardline/fixture/contents/.github/workflows/claude-review.yml*)
-    caller_sha=d2ef3e401767662eacf7f78cbe7c4f5e71eeeb6d
+    caller_sha=29754dab1a014a0e69ef4a5cfd3f314ba462ff77
     [ "$MOCK_SCENARIO" = review_caller_drift ] && caller_sha=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
     emit 200 "{\"sha\":\"$caller_sha\",\"content\":\"WA==\"}"
     ;;
@@ -1341,7 +1345,7 @@ extra' ;;
       # filter sees no CI run and reports its required check as drift.
       emit 200 '{"total_count":0,"workflow_runs":[]}'
     elif [ "$MOCK_SCENARIO" = run_in_progress_present ]; then
-      emit 200 '{"total_count":2,"workflow_runs":[{"event":"pull_request","status":"completed","id":9,"path":".github/workflows/ci.yml"},{"event":"pull_request","status":"in_progress","id":11,"path":".github/workflows/ci.yml"}]}'
+      emit 200 '{"total_count":3,"workflow_runs":[{"event":"pull_request","status":"completed","id":12,"path":".github/workflows/claude-review.yml"},{"event":"pull_request","status":"completed","id":9,"path":".github/workflows/ci.yml"},{"event":"pull_request","status":"in_progress","id":11,"path":".github/workflows/ci.yml"}]}'
     elif [ "$MOCK_SCENARIO" = run_repeated_page ]; then
       page_body=$(jq -nc '[range(1;101) | {event:"pull_request",status:"completed",id:.,path:".github/workflows/ci.yml"}] | {total_count:200,workflow_runs:.}')
       emit 200 "$page_body"
@@ -1350,7 +1354,16 @@ extra' ;;
     elif [ "$MOCK_SCENARIO" = incomplete_run_page ]; then
       emit 200 '{"total_count":2,"workflow_runs":[{"event":"pull_request","status":"completed","id":9,"path":".github/workflows/ci.yml"}]}'
     else
-      emit 200 '{"total_count":1,"workflow_runs":[{"event":"pull_request","status":"completed","id":9,"path":".github/workflows/ci.yml"}]}'
+      emit 200 '{"total_count":2,"workflow_runs":[{"event":"pull_request","status":"completed","id":9,"path":".github/workflows/ci.yml"},{"event":"pull_request","status":"completed","id":12,"path":".github/workflows/claude-review.yml"}]}'
+    fi
+    ;;
+  repos/windwardline/fixture/actions/runs/12/jobs*)
+    # The advisory review failed: it still gates nothing, and the job that says
+    # it ended still does.
+    if [ "$MOCK_SCENARIO" = review_finished_not_a_job ]; then
+      emit 200 '{"total_count":2,"jobs":[{"id":21,"name":"review / gate","status":"completed","conclusion":"success"},{"id":22,"name":"review / review","status":"completed","conclusion":"failure"}]}'
+    else
+      emit 200 '{"total_count":3,"jobs":[{"id":21,"name":"review / gate","status":"completed","conclusion":"success"},{"id":22,"name":"review / review","status":"completed","conclusion":"failure"},{"id":23,"name":"Review finished","status":"completed","conclusion":"success"}]}'
     fi
     ;;
   repos/windwardline/fixture/actions/runs/9/jobs*)
@@ -2367,6 +2380,8 @@ run_case github-actions-app-refusal-aborts app_identity_refused 2 'GitHub Action
 run_case review-caller-template-is-frozen review_canonical_drift 2 'review caller.*behavior lock|canonical review caller differs'
 run_case review-caller-template-refusal-aborts review_canonical_refused 2 'review caller template.*HTTP 403|refused'
 run_case review-caller-copies-are-identical review_caller_drift 1 'review-caller:differs-from-template'
+run_case merges-wait-for-the-review review_finished_unrequired 1 'ruleset-lacks:Review_finished.*unrequired-job:Review_finished'
+run_case the-review-wait-must-be-a-live-job review_finished_not_a_job 1 'required-context-not-actions-job:Review_finished'
 run_case force-push-rule-is-separate missing_force_push_rule 1 'ruleset-lacks:block-force-pushes'
 run_case required-context-must-be-actions-job external_required_context 1 'required-context-not-actions-job:Acme_Deploy'
 run_case headers-live-is-never-a-pr-required-context headers_required_context 1 'ruleset-forbids:Headers_live'

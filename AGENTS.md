@@ -4,7 +4,7 @@ Operating contract for AI work in this repo; the global `~/AGENTS.md` still appl
 
 ## Laws
 
-- Merge with `gh pr merge --squash --auto --delete-branch`; the ruleset lands it when the four required checks are green. The review is advisory, and the canary and the sweeper gate nothing here.
+- Merge with `gh pr merge --squash --auto --delete-branch`; the ruleset lands it when the five required checks are green: `verify`, `checker`, `Semgrep CE`, `Secret scan` and `Review finished`. Arm it after reading the review. The review is advisory, and the canary and the sweeper gate nothing here.
 - `FLEET.md` and `scripts/fleet-conformance.sh` change together, in the same change set — the document defines the standard, the script enforces it, and drift between them is a defect.
 - The reusable review workflow is inherited by every fleet repo at `@main` — a merge here lands fleet-wide on the next PR. Treat edits to it with production care.
 - Every line of `README.md` is a manual claim about other repos. Verify test counts, the product count, and casing against the source repos before editing — nothing here catches drift.
@@ -38,6 +38,7 @@ gate: bash tests/osv-remediate-test.sh
 gate: ruby tests/osv-node-major-test.rb
 gate: ruby tests/osv-lockfile-diff-test.rb
 gate: ruby tests/claude-review-gate-test.rb
+gate: bash tests/permission-audit-matcher-test.sh
 gate: git diff --check
 release: bash tests/fleet-conformance-test.sh
 cadence: bash scripts/fleet-conformance.sh
