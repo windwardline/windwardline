@@ -292,8 +292,11 @@ enforces it now:
   by job name; workflow path, trigger, and matrix identity are not part of the
   ruleset key. Duplicate job names within a sampled run are therefore drift,
   but App binding must never be described as workflow identity. The advisory
-  review and auto-merge job are never required checks. Neither is `Headers
-  live`: it remains mandatory on post-merge pushes and the daily schedule, but
+  review's own `review / *` jobs and the auto-merge job are never required
+  checks; `Review finished`, which reports only that the review ended, always is.
+  It joins a ruleset only after that repo's caller has landed, since a required
+  check that nothing reports blocks every pull request. `Headers live` is never
+  required: it remains mandatory on post-merge pushes and the daily schedule, but
   a deployment-propagation probe cannot gate the pull request whose merge
   produces that deployment.
 
