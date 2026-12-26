@@ -1272,7 +1272,8 @@ script that runs nowhere else.
    pathway is advisory; deterministic gates and contracts enforce. Only its
    ending is a gate: the checker requires `Review finished` in every ruleset.
 4. **The done-gate** (user-level Stop hook) blocks a local session from finishing
-   while any repo it edited fails a gate that repo's own `AGENTS.md` declares.
+   while any repo it edited, and will run commands from, fails a gate that repo's
+   own `AGENTS.md` declares.
    It reads every `gate:` line in the `fleet-gates` block below, in order.
    `release:` and `cadence:` are not run here; they are declared so the boundary
    is stated rather than inferred from silence. A repo with no `AGENTS.md` is
@@ -1281,9 +1282,11 @@ script that runs nowhere else.
    by Ruby's `Timeout` around a process group rather than `timeout(1)`, which
    macOS does not ship.
 
-   It runs commands only from a `windwardline` repo whose commits are all on
-   origin or were made on this machine. Anything else, such as a fetched pull
-   request from a fork, is skipped and named to the owner.
+   It runs commands only from a repo whose `origin` is under
+   `github.com/windwardline` and whose commits are all on that origin or were
+   made on this machine, as the reflog records. Anything else, such as a fetched
+   pull request from a fork, does not run and does not block. The owner is shown
+   its name and told its checks did not run.
 
    It is registered in `~/.claude/settings.json`. Until 2026-12-25 it sat in the
    workspace file, which Claude Code reads only when a session starts in
