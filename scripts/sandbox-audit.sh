@@ -46,19 +46,21 @@ filter="$site"'
     end'
 
 found=0 fail=0
-# The owner's own files reach every repository. They hold no sandbox block, and a
-# site approved there needs a row under the repository name "all".
-if [ -n "$owner" ]; then
-  for f in "$owner/settings.json" "$owner/settings.local.json"; do
-    [ -e "$f" ] || continue
-    jq -e -s --rawfile register "$register" "$site"'
-      [$register | split("\n")[] | split("\t") | select(.[0] == "all" and .[1] == "host") | .[2]] as $hosts
+# Claude Code merges the lists from every settings file, so only the audited one
+# may widen a sandbox. A site approved in another needs a register row, under
+# the repository name "all" for the owner's own files, which reach every one.
+narrow() { # file, register name
+  [ ! -e "$1" ] || jq -e -s --rawfile register "$register" --arg repo "$2" "$site"'
+      [$register | split("\n")[] | split("\t") | select(.[0] == $repo and .[1] == "host") | .[2]] as $hosts
       | length == 1 and (.[0] | (has("sandbox") | not)
         and ((.permissions.additionalDirectories // []) == [])
         and ([(.permissions.allow // [])[] | select(test("^(Edit|Write)"))] == [])
-        and ([(.permissions.allow // [])[] | site] - $hosts == []))' "$f" >/dev/null 2>&1 \
-      || { echo "$f widens every sandbox, or it could not be read"; fail=1; }
-  done
+        and ([(.permissions.allow // [])[] | site] - $hosts == []))' "$1" >/dev/null 2>&1 \
+    || { echo "$1 widens a sandbox, or it could not be read"; fail=1; }
+}
+if [ -n "$owner" ]; then
+  narrow "$owner/settings.json" all
+  narrow "$owner/settings.local.json" all
 fi
 for git in "$root"/*/.git; do
   [ -e "$git" ] || continue
@@ -68,10 +70,7 @@ for git in "$root"/*/.git; do
   if [ ! -e "$settings" ]; then
     echo "$repo: no sandbox: copy templates/claude-sandbox.json to .claude/settings.local.json"; fail=1; continue
   fi
-  # Claude Code merges the lists from every settings file, so one file holds them.
-  if [ -e "$dir/.claude/settings.json" ] && ! jq -e 'has("sandbox") | not' "$dir/.claude/settings.json" >/dev/null 2>&1; then
-    echo "$repo: sandbox settings also in .claude/settings.json, or it could not be read"; fail=1
-  fi
+  narrow "$dir/.claude/settings.json" "$repo"
   # -s, and one object required: jq says nothing about an empty file and exits 0.
   if ! rows=$(jq -rs --arg repo "$repo" --slurpfile standard "$standard" --rawfile register "$register" "$filter" "$settings" 2>/dev/null); then
     echo "$repo: sandbox settings could not be read"; fail=1; continue
