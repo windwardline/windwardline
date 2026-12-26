@@ -1368,8 +1368,9 @@ script that runs nowhere else.
    failing — a harness failure reading as the subject refusing, which is the one
    thing this standard forbids above the rest.
    **Every repository's sessions run in a sandbox (owner-ruled 2026-12-25).**
-   Shell commands may write inside the repository and the npm cache, open local
-   ports, and reach the listed hosts. Any other host asks first.
+   Shell commands may write inside the repository and the npm and `gh` caches,
+   open local ports, and reach the listed hosts: npm, GitHub, and the GitHub host
+   that serves Actions logs. Any other host asks first.
    `templates/claude-sandbox.json` is the standard, and
    `scripts/bootstrap-repo.sh` installs it as `.claude/settings.local.json` in
    every new repository. A repository gets a wider setting only when a check
@@ -1381,8 +1382,11 @@ script that runs nowhere else.
 
    What the sandbox does not cover:
 
-   - Everyday `gh` commands. They cannot check a certificate inside. They still
-     ask as any command does.
+   - macOS's certificate service, which `enableWeakerNetworkIsolation` opens
+     (owner-approved 2026-12-25). `gh` and Turbopack cannot verify a certificate
+     without it. Anthropic warns that data can leave through it. The alternative
+     was to run both with no sandbox: an exempted command stays exempt only when
+     typed alone, so `gh` failed in every loop and pipe.
    - Claude's own file edits, hooks and connectors, which are not shell commands.
      The done-gate is a hook.
    - A session started in `~/Projects`. The file is read from the repository a
