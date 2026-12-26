@@ -105,8 +105,11 @@ jq -e '[.hooks.PostToolUse[]? | select((.matcher // "") as $m | $m == "" or $m =
 # settings files on the machine, the five clauses flag exactly those twelve,
 # all on allow, and nothing in ask or deny.
 LOCAL_BAD='gh (api|pr|repo|auth|workflow) \*|security (dump-keychain|find-(generic|internet)-password|export|unlock-keychain)|security (delete|add|set)-(generic|internet)-password|Bash\((chmod \+x )?/tmp/|[( '"'"'"](python[0-9]?|bash|sh|zsh|node|ruby|perl) /tmp/|osascript \*|cloudflare-api__execute|launchctl (load|unload|bootstrap|bootout|submit) \*|(claude|codex|docker|agy) mcp(:| )\*|python[0-9]? -c|python[0-9]? -\)|node[^)]* -e|npm run \*|Bash\(npx[^)]*\*|apply_migration|execute_sql|execute_zapier_write|Read\(//Users/peacock/\*\*|postgres(ql)?://[^"]*:[^@"]{6,}@|wrangler login|brew install \*|git reset \*|git rm \*'
+# A bare "gh pr *" is a sandbox entry, which sandbox-audit.sh holds to its own
+# register. A permission entry always names its tool, as in Bash(gh pr *).
+SANDBOX_ENTRY='^[0-9]+: *"gh [a-z]+( [a-z]+)?( \*)?",?$'
 while IFS= read -r f; do
-  hits=$(grep -nE "$LOCAL_BAD" "$f" 2>/dev/null | cut -d: -f1 | paste -sd, -)
+  hits=$(grep -nE "$LOCAL_BAD" "$f" 2>/dev/null | grep -vE "$SANDBOX_ENTRY" | cut -d: -f1 | paste -sd, -)
   [ -z "$hits" ] || say "$f: forbidden entries at line(s) $hits"
 done < <( { echo /Users/peacock/.claude/settings.local.json
             find /Users/peacock/Projects -maxdepth 5 -name settings.local.json -not -path '*/node_modules/*' 2>/dev/null; } )

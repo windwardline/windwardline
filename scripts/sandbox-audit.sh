@@ -38,8 +38,11 @@ filter='
     end'
 
 found=0 fail=0
-if [ "$root" = /Users/peacock/Projects ] && ! jq -e 'has("sandbox") | not' /Users/peacock/.claude/settings.json >/dev/null 2>&1; then
-  echo "sandbox settings in ~/.claude/settings.json, or it could not be read: they widen every repository"; fail=1
+if [ "$root" = /Users/peacock/Projects ]; then
+  for f in settings.json settings.local.json; do
+    [ ! -e "/Users/peacock/.claude/$f" ] || jq -e 'has("sandbox") | not' "/Users/peacock/.claude/$f" >/dev/null 2>&1 \
+      || { echo "sandbox settings in ~/.claude/$f, or it could not be read: they reach every repository"; fail=1; }
+  done
 fi
 for git in "$root"/*/.git; do
   [ -e "$git" ] || continue
