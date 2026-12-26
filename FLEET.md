@@ -1368,16 +1368,18 @@ script that runs nowhere else.
    failing — a harness failure reading as the subject refusing, which is the one
    thing this standard forbids above the rest.
    **Every repository's sessions run in a sandbox (owner-ruled 2026-12-25).**
-   Shell commands may write only inside the repository and reach only the listed
-   hosts. `templates/claude-sandbox.json` is the standard, and
+   Shell commands may write inside the repository and the npm cache, open local
+   ports, and reach the listed hosts. Any other host asks first. `templates/claude-sandbox.json` is the standard, and
    `scripts/bootstrap-repo.sh` installs it as `.claude/settings.local.json` in
    every new repository. A repository gets a wider setting only when a check
    fails without it, and only with a reasoned row in
    `scripts/sandbox-exemptions.tsv`. `scripts/sandbox-audit.sh` finds every
    repository under `~/Projects` and fails on one with no sandbox or an
-   unregistered exemption; the weekly permission audit runs it.
+   unregistered exemption; the weekly permission audit runs it. The file is never
+   committed, so `fleet-conformance.sh`, which reads GitHub, cannot check it.
 
-   Three things are outside it. Claude's own file edits, hooks and connectors are
+   Four things are outside it. The everyday `gh` commands, which cannot check a
+   certificate inside, still ask as any command does. Claude's own file edits, hooks and connectors are
    not shell commands, so the done-gate runs unsandboxed. The file is read from
    the repository a session starts in, so a session started in `~/Projects` has
    no sandbox. `git worktree add` cannot reach `~/Projects/.worktrees` from

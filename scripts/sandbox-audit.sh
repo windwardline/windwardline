@@ -15,8 +15,8 @@ register="$here/sandbox-exemptions.tsv"
 jq -e '.sandbox.enabled == true' "$standard" >/dev/null || { echo "sandbox-audit: standard unreadable: $standard" >&2; exit 2; }
 [ -r "$register" ] || { echo "sandbox-audit: register unreadable: $register" >&2; exit 2; }
 
-# network.strictAllowlist is not compared: Claude Code honours it only in user
-# or managed settings, so here an unlisted host asks first rather than failing.
+# Claude Code honours network.strictAllowlist only in user or managed settings.
+# Here an unlisted host asks first; a session nobody is watching is refused.
 # shellcheck disable=SC2016
 filter='
   (if length == 1 and (.[0] | type) == "object" then .[0] else error("not one object") end)
@@ -24,10 +24,13 @@ filter='
   | ($register | split("\n") | map(select(test("^[^#]")) | split("\t"))) as $rows
   | def declared($kind): [$rows[] | select(.[0] == $repo and .[1] == $kind and ((.[3] // "") | length) > 0) | .[2]];
   def extra($kind; $mine; $base): (($mine // []) - $base - declared($kind))[] | "undeclared \($kind): \(.)";
-  .sandbox as $s
+  (.permissions // {}) as $p | .sandbox as $s
   | if ($s | type) != "object" then "no sandbox settings" else
       (["enabled", "failIfUnavailable", "allowUnsandboxedCommands", "autoAllowBashIfSandboxed"][]
         | select($s[.] != $std[.]) | "\(.) is not \($std[.])"),
+      (if $s.network.strictAllowlist == true then empty else "network.strictAllowlist is not true" end),
+      (($p.allow // [])[] | select(test("^(Edit|Write|WebFetch\\(domain:)")) | "permission rule also widens it: \(.)"),
+      (($p.additionalDirectories // [])[] | "additional directory also widens it: \(.)"),
       extra("command"; $s.excludedCommands; $std.excludedCommands),
       extra("write"; $s.filesystem.allowWrite; $std.filesystem.allowWrite),
       extra("host"; $s.network.allowedDomains; $std.network.allowedDomains),
@@ -40,8 +43,8 @@ filter='
 found=0 fail=0
 if [ "$root" = /Users/peacock/Projects ]; then
   for f in settings.json settings.local.json; do
-    [ ! -e "/Users/peacock/.claude/$f" ] || jq -e 'has("sandbox") | not' "/Users/peacock/.claude/$f" >/dev/null 2>&1 \
-      || { echo "sandbox settings in ~/.claude/$f, or it could not be read: they reach every repository"; fail=1; }
+    [ ! -e "/Users/peacock/.claude/$f" ] || jq -e '(has("sandbox") | not) and ([(.permissions.allow // [])[] | select(test("^(Edit|Write|WebFetch\\(domain:)"))] + (.permissions.additionalDirectories // []) == [])' "/Users/peacock/.claude/$f" >/dev/null 2>&1 \
+      || { echo "~/.claude/$f widens every sandbox, or it could not be read"; fail=1; }
   done
 fi
 for git in "$root"/*/.git; do

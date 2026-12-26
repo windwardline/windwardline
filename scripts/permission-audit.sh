@@ -109,13 +109,17 @@ LOCAL_BAD='gh (api|pr|repo|auth|workflow) \*|security (dump-keychain|find-(gener
 # register. A permission entry always names its tool, as in Bash(gh pr *).
 SANDBOX_ENTRY='^[0-9]+: *"gh [a-z]+( [a-z]+)?( \*)?",?$'
 while IFS= read -r f; do
-  hits=$(grep -nE "$LOCAL_BAD" "$f" 2>/dev/null | grep -vE "$SANDBOX_ENTRY" | cut -d: -f1 | paste -sd, -)
+  # Only where sandbox-audit.sh holds the entry to its register.
+  skip='^$'; repo=${f%/.claude/settings.local.json}
+  [ "${repo%/*}" = /Users/peacock/Projects ] && [ -e "$repo/.git" ] && skip=$SANDBOX_ENTRY
+  hits=$(grep -nE "$LOCAL_BAD" "$f" 2>/dev/null | grep -vE "$skip" | cut -d: -f1 | paste -sd, -)
   [ -z "$hits" ] || say "$f: forbidden entries at line(s) $hits"
 done < <( { echo /Users/peacock/.claude/settings.local.json
             find /Users/peacock/Projects -maxdepth 5 -name settings.local.json -not -path '*/node_modules/*' 2>/dev/null; } )
 
 # Every repository's sessions run sandboxed, to one standard.
-out=$("$(dirname "$0")/sandbox-audit.sh" 2>&1) || say "$out"
+out=$("$(dirname "$0")/sandbox-audit.sh" 2>&1); rc=$?
+case $rc in 0) ;; 1) say "$out" ;; *) say "sandbox audit DID NOT RUN (exit $rc): $out" ;; esac
 
 # House skills present
 for s in magic-link launch-registry mobile-density; do
