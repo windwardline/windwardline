@@ -1367,6 +1367,22 @@ script that runs nowhere else.
    verification harness that used it reported every gate in every repo as
    failing — a harness failure reading as the subject refusing, which is the one
    thing this standard forbids above the rest.
+   **Every repository's sessions run in a sandbox (owner-ruled 2026-12-25).**
+   Shell commands may write only inside the repository and reach only the listed
+   hosts. `templates/claude-sandbox.json` is the standard, and
+   `scripts/bootstrap-repo.sh` installs it as `.claude/settings.local.json` in
+   every new repository. A repository gets a wider setting only when a check
+   fails without it, and only with a reasoned row in
+   `scripts/sandbox-exemptions.tsv`. `scripts/sandbox-audit.sh` finds every
+   repository under `~/Projects` and fails on one with no sandbox or an
+   unregistered exemption; the weekly permission audit runs it.
+
+   Three things are outside it. Claude's own file edits, hooks and connectors are
+   not shell commands, so the done-gate runs unsandboxed. The file is read from
+   the repository a session starts in, so a session started in `~/Projects` has
+   no sandbox. `git worktree add` cannot reach `~/Projects/.worktrees` from
+   inside; use Claude Code's own worktree tool.
+
 5. **The new-repo bootstrap** is the creation pathway, not a checklist. From a
    clean, GitHub-current `windwardline/windwardline@main`, run
    `scripts/bootstrap-repo.sh --dry-run --manifest <absolute JSON path>`, then

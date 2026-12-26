@@ -39,6 +39,7 @@ gate: ruby tests/osv-node-major-test.rb
 gate: ruby tests/osv-lockfile-diff-test.rb
 gate: ruby tests/claude-review-gate-test.rb
 gate: bash tests/permission-audit-matcher-test.sh
+gate: bash tests/sandbox-audit-test.sh
 gate: bash tests/weekly-evals-test.sh
 gate: git diff --check
 release: bash tests/fleet-conformance-test.sh

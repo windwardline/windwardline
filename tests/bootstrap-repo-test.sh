@@ -43,6 +43,7 @@ cp "$ROOT/templates/claude-review.yml" "$HARNESS/templates/claude-review.yml"
 cp "$ROOT/templates/dependabot-auto-merge.yml" "$HARNESS/templates/dependabot-auto-merge.yml"
 cp "$ROOT/templates/proprietary-license.txt" "$HARNESS/templates/proprietary-license.txt"
 cp "$ROOT/templates/scratch-clone.sh" "$HARNESS/templates/scratch-clone.sh"
+cp "$ROOT/templates/claude-sandbox.json" "$HARNESS/templates/claude-sandbox.json"
 cp "$ROOT/templates/neon-branch-cleanup.yml" "$HARNESS/templates/neon-branch-cleanup.yml"
 printf '%s\n' "$TEST_TOKEN" >"$HARNESS/.bootstrap-test-fixture"
 HARNESS_PHYSICAL=$(cd -P "$HARNESS" && pwd -P)
@@ -2010,6 +2011,8 @@ if PATH="$TMP/hostile-bin:/usr/bin:/bin" \
    grep -q 'branch -D chore/bootstrap-fixture-apply' "$TMP/git.log" &&
    cmp -s "$HARNESS/templates/scratch-clone.sh" \
      "$HARNESS_PHYSICAL/projects/fixture-apply/scripts/scratch-clone.sh" &&
+   cmp -s "$HARNESS/templates/claude-sandbox.json" \
+     "$HARNESS_PHYSICAL/projects/fixture-apply/.claude/settings.local.json" &&
    ! test -e "$TMP/hostile-ran" &&
    { ! test -e "$TMP/hostile-dyld" || sip_disabled; } &&
    ! grep -q 'attacker.invalid' "$TMP/git.log" &&

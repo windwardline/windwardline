@@ -1,0 +1,64 @@
+#!/bin/bash
+# sandbox-audit.sh [PROJECTS_ROOT]
+# Every repository under ~/Projects runs its Claude Code sessions in a sandbox.
+# The setting lives in an untracked local file, so nothing but this read notices
+# it go. Repositories are found, never listed, so a new one cannot be missed.
+#
+# templates/claude-sandbox.json is the standard. A repository may add a command,
+# a writable path or a host only with a row in sandbox-exemptions.tsv that gives
+# the reason. Exit 0 clean, 1 on drift, 2 when the check could not run.
+set -uo pipefail
+here=$(cd "$(dirname "$0")" && pwd) || exit 2
+root=${1:-/Users/peacock/Projects}
+standard="$here/../templates/claude-sandbox.json"
+register="$here/sandbox-exemptions.tsv"
+jq -e '.sandbox.enabled == true' "$standard" >/dev/null || { echo "sandbox-audit: standard unreadable: $standard" >&2; exit 2; }
+[ -r "$register" ] || { echo "sandbox-audit: register unreadable: $register" >&2; exit 2; }
+
+# network.strictAllowlist is not compared: Claude Code honours it only in user
+# or managed settings, so here an unlisted host asks first rather than failing.
+# shellcheck disable=SC2016
+filter='
+  (if length == 1 and (.[0] | type) == "object" then .[0] else error("not one object") end)
+  | $standard[0].sandbox as $std
+  | ($register | split("\n") | map(select(test("^[^#]")) | split("\t"))) as $rows
+  | def declared($kind): [$rows[] | select(.[0] == $repo and .[1] == $kind and ((.[3] // "") | length) > 0) | .[2]];
+  def extra($kind; $mine; $base): (($mine // []) - $base - declared($kind))[] | "undeclared \($kind): \(.)";
+  .sandbox as $s
+  | if ($s | type) != "object" then "no sandbox settings" else
+      (["enabled", "failIfUnavailable", "allowUnsandboxedCommands", "autoAllowBashIfSandboxed"][]
+        | select($s[.] != $std[.]) | "\(.) is not \($std[.])"),
+      extra("command"; $s.excludedCommands; $std.excludedCommands),
+      extra("write"; $s.filesystem.allowWrite; $std.filesystem.allowWrite),
+      extra("host"; $s.network.allowedDomains; $std.network.allowedDomains),
+      extra("socket"; $s.network.allowUnixSockets; []),
+      (($s | keys[]) as $k | select($std | has($k) | not) | "unexpected setting: \($k)"),
+      (($s.filesystem // {} | keys[]) as $k | select($std.filesystem | has($k) | not) | "unexpected setting: filesystem.\($k)"),
+      (($s.network // {} | keys[]) as $k | select($k != "allowUnixSockets" and ($std.network | has($k) | not)) | "unexpected setting: network.\($k)")
+    end'
+
+found=0 fail=0
+if [ "$root" = /Users/peacock/Projects ] && ! jq -e 'has("sandbox") | not' /Users/peacock/.claude/settings.json >/dev/null 2>&1; then
+  echo "sandbox settings in ~/.claude/settings.json, or it could not be read: they widen every repository"; fail=1
+fi
+for git in "$root"/*/.git; do
+  [ -e "$git" ] || continue
+  found=$((found + 1))
+  dir=${git%/.git} repo=$(basename "${git%/.git}")
+  settings="$dir/.claude/settings.local.json"
+  if [ ! -e "$settings" ]; then
+    echo "$repo: no sandbox: copy templates/claude-sandbox.json to .claude/settings.local.json"; fail=1; continue
+  fi
+  # Claude Code merges the lists from every settings file, so one file holds them.
+  if [ -e "$dir/.claude/settings.json" ] && ! jq -e 'has("sandbox") | not' "$dir/.claude/settings.json" >/dev/null 2>&1; then
+    echo "$repo: sandbox settings also in .claude/settings.json, or it could not be read"; fail=1
+  fi
+  # -s, and one object required: jq says nothing about an empty file and exits 0.
+  if ! rows=$(jq -rs --arg repo "$repo" --slurpfile standard "$standard" --rawfile register "$register" "$filter" "$settings" 2>/dev/null); then
+    echo "$repo: sandbox settings could not be read"; fail=1; continue
+  fi
+  [ -z "$rows" ] || { printf '%s\n' "$rows" | sed "s|^|$repo: sandbox: |"; fail=1; }
+done
+[ "$found" -gt 0 ] || { echo "sandbox-audit: no repositories under $root" >&2; exit 2; }
+[ "$fail" -ne 0 ] || echo "Sandbox standard held in $found repositories."
+exit "$fail"
