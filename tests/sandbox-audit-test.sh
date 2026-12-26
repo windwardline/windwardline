@@ -31,8 +31,9 @@ check "an edit permission"         1 "also widens it: Edit(//etc/**)" '.permissi
 check "an extra directory"         1 "additional directory also widens it: /x" '.permissions.additionalDirectories = ["/x"]'
 check "a site approval"            1 "undeclared host: x.test" '.permissions.allow = ["WebFetch(domain:x.test)"]'
 check "a site rule it cannot parse" 1 "undeclared host: WebFetch(domain:x.test) " '.permissions.allow = ["WebFetch(domain:x.test) "]'
-check "a declared command"         0 "held in 1" '.sandbox.excludedCommands += ["npm run build"]' mimic
-check "another repo's exemption"   1 "undeclared command: npm run build" '.sandbox.excludedCommands += ["npm run build"]' craft
+check "gh back outside"            1 "undeclared command: gh pr *" '.sandbox.excludedCommands += ["gh pr *"]'
+check "a declared command"         0 "held in 1" '.sandbox.excludedCommands += ["bash scripts/end-orphaned-apt-test.sh"]' pathfinder
+check "another repo's exemption"   1 "undeclared command: bash scripts/end-orphaned-apt-test.sh" '.sandbox.excludedCommands += ["bash scripts/end-orphaned-apt-test.sh"]' craft
 check "tighter than the standard"  0 "held in 1" '.sandbox.network.allowedDomains = []'
 refused() { # name, expected text; the fixture is whatever stands in $TMP/projects
   local out rc; out=$(bash scripts/sandbox-audit.sh "$TMP/projects" 2>&1); rc=$?

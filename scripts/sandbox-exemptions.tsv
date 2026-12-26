@@ -1,23 +1,26 @@
 # Every place a repository's sandbox is wider than templates/claude-sandbox.json.
 # Read by scripts/sandbox-audit.sh. Tab-separated: repository, kind (command, write, host, socket), value, reason.
 # A command listed here runs outside the sandbox. Keep it exact, never a wildcard.
+all	host	learn.arm.com	A documentation site the owner approved for reading.
+all	host	medium.com	A documentation site the owner approved for reading.
 levelflow-cloud	command	bash scripts/end-orphaned-apt-test.sh	Finds processes with ps and pgrep, which the sandbox blocks.
-levelflow-cloud	write	/private/var/folders/py/l7p851m11xb7m4zm5dvc8tb80000gn/T	mktemp writes to the user temp folder whatever TMPDIR says.
-levelflow-cloud	write	~/.cache/levelflow-tests	The off-box backup tests make their fixtures there.
 levelflow-cloud	socket	/private/tmp/claude-501/tsx-501	tsx talks to its child process over a socket.
 levelflow-cloud	socket	/tmp/claude-501/tsx-501	The same folder by its other name.
-mimic	command	npm run build	Turbopack cannot download Google Fonts through the sandbox proxy. Goes when the fonts ship with the app.
+levelflow-cloud	write	/private/var/folders/py/l7p851m11xb7m4zm5dvc8tb80000gn/T	mktemp writes to the user temp folder whatever TMPDIR says.
+levelflow-cloud	write	~/.cache/levelflow-tests	The off-box backup tests make their fixtures there.
+mimic	host	fonts.googleapis.com	The build downloads its Google Fonts.
+mimic	host	fonts.gstatic.com	The build downloads its Google Fonts.
 ops	write	/private/var/folders/py/l7p851m11xb7m4zm5dvc8tb80000gn/T	mktemp writes to the user temp folder whatever TMPDIR says.
 pathfinder	command	bash scripts/end-orphaned-apt-test.sh	Finds processes with ps and pgrep, which the sandbox blocks.
-pathfinder	command	pnpm build	Turbopack cannot download Google Fonts through the sandbox proxy. Goes when the fonts ship with the app.
+pathfinder	host	fonts.googleapis.com	The build downloads its Google Fonts.
+pathfinder	host	fonts.gstatic.com	The build downloads its Google Fonts.
 pathfinder	write	/private/tmp/pnpm-store-operation-locks-501	pnpm takes a lock there before every command.
 pathfinder	write	/private/var/folders/py/l7p851m11xb7m4zm5dvc8tb80000gn/T	mktemp writes to the user temp folder whatever TMPDIR says.
 pathfinder	write	~/Library/Caches/pnpm	pnpm's download cache.
 pathfinder	write	~/Library/pnpm/store	pnpm's package store. The folder holding pnpm itself stays closed.
-thats-extra	command	npm run build	Turbopack cannot download Google Fonts through the sandbox proxy. Goes when the fonts ship with the app.
 thats-extra	command	wl-secret groq-api-key=GROQ_API_KEY -- npm run eval	Reads its key from the Keychain and calls Groq.
-windwardline	write	/private/var/folders/py/l7p851m11xb7m4zm5dvc8tb80000gn/T	mktemp writes to the user temp folder whatever TMPDIR says.
-windwardline	write	/private/tmp	bootstrap-repo.sh and verify-action-pins.sh use /tmp on purpose, so a caller cannot choose the folder.
 thats-extra	host	console.groq.com	A documentation site the owner approved for reading.
-all	host	learn.arm.com	A documentation site the owner approved for reading.
-all	host	medium.com	A documentation site the owner approved for reading.
+thats-extra	host	fonts.googleapis.com	The build downloads its Google Fonts.
+thats-extra	host	fonts.gstatic.com	The build downloads its Google Fonts.
+windwardline	write	/private/tmp	bootstrap-repo.sh and verify-action-pins.sh use /tmp on purpose, so a caller cannot choose the folder.
+windwardline	write	/private/var/folders/py/l7p851m11xb7m4zm5dvc8tb80000gn/T	mktemp writes to the user temp folder whatever TMPDIR says.
