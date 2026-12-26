@@ -105,22 +105,21 @@ jq -e '[.hooks.PostToolUse[]? | select((.matcher // "") as $m | $m == "" or $m =
 # settings files on the machine, the five clauses flag exactly those twelve,
 # all on allow, and nothing in ask or deny.
 LOCAL_BAD='gh (api|pr|repo|auth|workflow) \*|security (dump-keychain|find-(generic|internet)-password|export|unlock-keychain)|security (delete|add|set)-(generic|internet)-password|Bash\((chmod \+x )?/tmp/|[( '"'"'"](python[0-9]?|bash|sh|zsh|node|ruby|perl) /tmp/|osascript \*|cloudflare-api__execute|launchctl (load|unload|bootstrap|bootout|submit) \*|(claude|codex|docker|agy) mcp(:| )\*|python[0-9]? -c|python[0-9]? -\)|node[^)]* -e|npm run \*|Bash\(npx[^)]*\*|apply_migration|execute_sql|execute_zapier_write|Read\(//Users/peacock/\*\*|postgres(ql)?://[^"]*:[^@"]{6,}@|wrangler login|brew install \*|git reset \*|git rm \*'
+# A bare "gh pr *" is a sandbox entry, which sandbox-audit.sh holds to its own
+# register. A permission entry always names its tool, as in Bash(gh pr *).
+SANDBOX_ENTRY='^[0-9]+: *"gh [a-z]+( [a-z]+)?( \*)?",?$'
 while IFS= read -r f; do
-  hits=$(grep -nE "$LOCAL_BAD" "$f" 2>/dev/null | cut -d: -f1 | paste -sd, -)
+  # Only where sandbox-audit.sh holds the entry to its register.
+  skip='^$'; repo=${f%/.claude/settings.local.json}
+  [ "${repo%/*}" = /Users/peacock/Projects ] && [ -e "$repo/.git" ] && skip=$SANDBOX_ENTRY
+  hits=$(grep -nE "$LOCAL_BAD" "$f" 2>/dev/null | grep -vE "$skip" | cut -d: -f1 | paste -sd, -)
   [ -z "$hits" ] || say "$f: forbidden entries at line(s) $hits"
 done < <( { echo /Users/peacock/.claude/settings.local.json
             find /Users/peacock/Projects -maxdepth 5 -name settings.local.json -not -path '*/node_modules/*' 2>/dev/null; } )
 
-# Repositories whose sessions run sandboxed. The setting lives in an untracked
-# local file, so nothing but this read notices it go. A sandbox that may be
-# skipped when unavailable, or that commands may leave, is not one.
-# network.strictAllowlist is not read: Claude Code honours it only in user or
-# managed settings, so here an unlisted host asks first rather than failing.
-for r in proper-form thats-extra; do
-  jq -e '.sandbox | .enabled == true and .failIfUnavailable == true and .allowUnsandboxedCommands == false' \
-    "/Users/peacock/Projects/$r/.claude/settings.local.json" >/dev/null 2>&1 \
-    || say "$r: sandbox off or loosened in .claude/settings.local.json"
-done
+# Every repository's sessions run sandboxed, to one standard.
+out=$("$(dirname "$0")/sandbox-audit.sh" 2>&1); rc=$?
+case $rc in 0) ;; 1) say "$out" ;; *) say "sandbox audit DID NOT RUN (exit $rc): $out" ;; esac
 
 # House skills present
 for s in magic-link launch-registry mobile-density; do

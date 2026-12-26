@@ -25,6 +25,7 @@ AUTOMERGE_WORKFLOW="$ROOT/templates/dependabot-auto-merge.yml"
 NEON_REAPER_WORKFLOW="$ROOT/templates/neon-branch-cleanup.yml"
 LICENSE_TEMPLATE="$ROOT/templates/proprietary-license.txt"
 SCRATCH_TEMPLATE="$ROOT/templates/scratch-clone.sh"
+SANDBOX_TEMPLATE="$ROOT/templates/claude-sandbox.json"
 APP_KEY_VERIFIER="$SCRIPT_DIR/github_app_key_verifier.rb"
 PROJECTS_ROOT="/Users/peacock/Projects"
 SECURITY_BIN="/usr/bin/security"
@@ -218,7 +219,7 @@ done
   || die "fleet conformance checker is unavailable: $CONFORMANCE_BIN"
 for required_file in "$VALIDATOR" "$INSPECTOR" "$FLEET_MD" "$REVIEW_CALLER" \
                      "$AUTOMERGE_WORKFLOW" "$NEON_REAPER_WORKFLOW" "$LICENSE_TEMPLATE" \
-                     "$SCRATCH_TEMPLATE" "$APP_KEY_VERIFIER"; do
+                     "$SCRATCH_TEMPLATE" "$SANDBOX_TEMPLATE" "$APP_KEY_VERIFIER"; do
   [ -r "$required_file" ] || die "required bootstrap source is unavailable: $required_file"
 done
 
@@ -309,6 +310,7 @@ mkdir "$tmp/bootstrap-owned" "$tmp/bootstrap-owned/lib"
   "$NEON_REAPER_WORKFLOW" "$tmp/bootstrap-owned/neon-branch-cleanup.yml" \
   "$LICENSE_TEMPLATE" "$tmp/bootstrap-owned/proprietary-license.txt" \
   "$SCRATCH_TEMPLATE" "$tmp/bootstrap-owned/scratch-clone.sh" \
+  "$SANDBOX_TEMPLATE" "$tmp/bootstrap-owned/claude-sandbox.json" \
   "$APP_KEY_VERIFIER" "$tmp/bootstrap-owned/github-app-key-verifier.rb" \
   "$HEADER_PROBE_BIN" "$tmp/bootstrap-owned/verify-live-headers.sh" \
   "$CONFORMANCE_BIN" "$tmp/bootstrap-owned/fleet-conformance.sh" \
@@ -326,6 +328,7 @@ AUTOMERGE_WORKFLOW="$tmp/bootstrap-owned/dependabot-auto-merge.yml"
 NEON_REAPER_WORKFLOW="$tmp/bootstrap-owned/neon-branch-cleanup.yml"
 LICENSE_TEMPLATE="$tmp/bootstrap-owned/proprietary-license.txt"
 SCRATCH_TEMPLATE="$tmp/bootstrap-owned/scratch-clone.sh"
+SANDBOX_TEMPLATE="$tmp/bootstrap-owned/claude-sandbox.json"
 APP_KEY_VERIFIER="$tmp/bootstrap-owned/github-app-key-verifier.rb"
 HEADER_PROBE_BIN="$tmp/bootstrap-owned/verify-live-headers.sh"
 CONFORMANCE_BIN="$tmp/bootstrap-owned/fleet-conformance.sh"
@@ -977,6 +980,12 @@ git -C "$destination" branch -D "$branch" >/dev/null
 [ -z "$(git -C "$destination" status --porcelain)" ] || die "final local checkout is dirty"
 [ "$(git -C "$destination" rev-parse HEAD)" = "$(git -C "$destination" rev-parse origin/main)" ] \
   || die "final local main does not match origin/main"
+
+# The sandbox setting is local and never committed. It lands after the last
+# clean-tree check, because only the owner's own git excludes ignore the file.
+/bin/mkdir -p "$destination/.claude"
+cp -- "$SANDBOX_TEMPLATE" "$destination/.claude/settings.local.json" \
+  || die "the sandbox settings could not be installed"
 
 if [ -n "$production_url" ]; then
   /bin/bash --noprofile --norc \

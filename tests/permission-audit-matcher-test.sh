@@ -24,4 +24,12 @@ check "an unrelated bare entry"   true  "[{\"hooks\":[]},{\"matcher\":\"Bash\",$
 check "a matcher without Bash"    false "[{\"matcher\":\"Edit|Write\",$hook}]"
 check "a different hook"          false '[{"hooks":[{"command":"/x/other.sh"}]}]'
 check "no entries"                false '[]'
+
+# The bare form is the sandbox's; the Bash(...) form must still be reported.
+eval "$(grep -E "^(LOCAL_BAD|SANDBOX_ENTRY)=" scripts/permission-audit.sh)"
+got=$(printf '%s\n' '      "gh pr *",' '      "Bash(gh pr *)",' '      "Bash(gh api *)"' \
+  | grep -nE "$LOCAL_BAD" | grep -vE "$SANDBOX_ENTRY" | cut -d: -f1 | paste -sd, -)
+if [ "$got" = 2,3 ]; then echo "ok   gh permissions are reported, sandbox entries are not"; else echo "FAIL gh entries: got lines $got"; fail=1; fi
+left=$(grep -nE "$LOCAL_BAD" templates/claude-sandbox.json | grep -vE "$SANDBOX_ENTRY")
+if [ -z "$left" ]; then echo "ok   the sandbox standard raises no permission finding"; else echo "FAIL the sandbox standard is flagged: $left"; fail=1; fi
 exit "$fail"

@@ -1,0 +1,38 @@
+{
+  "sandbox": {
+    "enabled": true,
+    "failIfUnavailable": true,
+    "allowUnsandboxedCommands": false,
+    "autoAllowBashIfSandboxed": false,
+    "excludedCommands": [
+      "gh api *",
+      "gh auth status",
+      "gh event *",
+      "gh issue *",
+      "gh pr *",
+      "gh release list *",
+      "gh release view *",
+      "gh repo view *",
+      "gh run list *",
+      "gh run rerun *",
+      "gh run view *",
+      "gh run watch *",
+      "gh search *",
+      "gh workflow *"
+    ],
+    "filesystem": {
+      "allowWrite": [
+        "~/.npm"
+      ]
+    },
+    "network": {
+      "allowLocalBinding": true,
+      "allowedDomains": [
+        "registry.npmjs.org",
+        "github.com",
+        "api.github.com"
+      ],
+      "strictAllowlist": true
+    }
+  }
+}
