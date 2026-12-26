@@ -31,7 +31,7 @@ filter="$site"'
   def extra($kind; $mine; $base): (($mine // []) - $base - declared($kind))[] | "undeclared \($kind): \(.)";
   (.permissions // {}) as $p | .sandbox as $s
   | if ($s | type) != "object" then "no sandbox settings" else
-      (["enabled", "failIfUnavailable", "allowUnsandboxedCommands", "autoAllowBashIfSandboxed"][]
+      (["enabled", "failIfUnavailable", "allowUnsandboxedCommands", "autoAllowBashIfSandboxed", "enableWeakerNetworkIsolation"][]
         | select($s[.] != $std[.]) | "\(.) is not \($std[.])"),
       (if $s.network.strictAllowlist == true then empty else "network.strictAllowlist is not true" end),
       (($p.allow // [])[] | select(test("^(Edit|Write)")) | "permission rule also widens it: \(.)"),

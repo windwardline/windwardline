@@ -1369,7 +1369,8 @@ script that runs nowhere else.
    thing this standard forbids above the rest.
    **Every repository's sessions run in a sandbox (owner-ruled 2026-12-25).**
    Shell commands may write inside the repository and the npm and `gh` caches,
-   open local ports, and reach the listed hosts. Any other host asks first.
+   open local ports, and reach the listed hosts: npm, GitHub, and the GitHub host
+   that serves Actions logs. Any other host asks first.
    `templates/claude-sandbox.json` is the standard, and
    `scripts/bootstrap-repo.sh` installs it as `.claude/settings.local.json` in
    every new repository. A repository gets a wider setting only when a check

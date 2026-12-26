@@ -27,6 +27,8 @@ check "no entries"                false '[]'
 
 # The standard adds nothing the permission audit forbids.
 eval "$(grep -E "^LOCAL_BAD=" scripts/permission-audit.sh)"
+got=$(printf '%s\n' '"Bash(ls)",' '"Bash(gh pr *)",' '"Bash(gh api *)"' | grep -nE "$LOCAL_BAD" | cut -d: -f1 | paste -sd, -)
+if [ "$got" = 2,3 ]; then echo "ok   gh wildcards are still reported"; else echo "FAIL gh wildcards: got lines $got"; fail=1; fi
 left=$(grep -nE "$LOCAL_BAD" templates/claude-sandbox.json)
 if [ -n "$LOCAL_BAD" ] && [ -z "$left" ]; then echo "ok   the sandbox standard raises no permission finding"; else echo "FAIL the sandbox standard is flagged: $left"; fail=1; fi
 exit "$fail"

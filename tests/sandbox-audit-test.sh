@@ -26,6 +26,7 @@ check "an undeclared host"         1 "undeclared host: *" '.sandbox.network.allo
 check "an undeclared socket"       1 "undeclared socket: /x" '.sandbox.network.allowUnixSockets = ["/x"]'
 check "an unknown loosening"       1 "network.allowAllUnixSockets" '.sandbox.network.allowAllUnixSockets = true'
 check "a read rule reopened"       1 "filesystem.allowRead" '.sandbox.filesystem.allowRead = ["~"]'
+check "gh cannot check a certificate" 1 "enableWeakerNetworkIsolation is not true" 'del(.sandbox.enableWeakerNetworkIsolation)'
 check "hosts no longer strict"     1 "strictAllowlist is not true" '.sandbox.network.strictAllowlist = false'
 check "an edit permission"         1 "also widens it: Edit(//etc/**)" '.permissions.allow = ["Edit(//etc/**)"]'
 check "an extra directory"         1 "additional directory also widens it: /x" '.permissions.additionalDirectories = ["/x"]'
