@@ -1281,6 +1281,10 @@ script that runs nowhere else.
    by Ruby's `Timeout` around a process group rather than `timeout(1)`, which
    macOS does not ship.
 
+   It runs commands only from a `windwardline` repo whose commits are all on
+   origin or were made on this machine. Anything else, such as a fetched pull
+   request from a fork, is skipped and named to the owner.
+
    It is registered in `~/.claude/settings.json`. Until 2026-12-25 it sat in the
    workspace file, which Claude Code reads only when a session starts in
    `~/Projects`: none of 755 Stop events from sessions started in
