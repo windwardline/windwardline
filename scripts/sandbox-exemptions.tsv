@@ -18,3 +18,6 @@ thats-extra	command	npm run build	Turbopack cannot download Google Fonts through
 thats-extra	command	wl-secret groq-api-key=GROQ_API_KEY -- npm run eval	Reads its key from the Keychain and calls Groq.
 windwardline	write	/private/var/folders/py/l7p851m11xb7m4zm5dvc8tb80000gn/T	mktemp writes to the user temp folder whatever TMPDIR says.
 windwardline	write	/private/tmp	bootstrap-repo.sh and verify-action-pins.sh use /tmp on purpose, so a caller cannot choose the folder.
+thats-extra	host	console.groq.com	A documentation site the owner approved for reading.
+all	host	learn.arm.com	A documentation site the owner approved for reading.
+all	host	medium.com	A documentation site the owner approved for reading.

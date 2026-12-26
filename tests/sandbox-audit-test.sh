@@ -29,6 +29,7 @@ check "a read rule reopened"       1 "filesystem.allowRead" '.sandbox.filesystem
 check "hosts no longer strict"     1 "strictAllowlist is not true" '.sandbox.network.strictAllowlist = false'
 check "an edit permission"         1 "also widens it: Edit(//etc/**)" '.permissions.allow = ["Edit(//etc/**)"]'
 check "an extra directory"         1 "additional directory also widens it: /x" '.permissions.additionalDirectories = ["/x"]'
+check "a site approval"            1 "undeclared host: x.test" '.permissions.allow = ["WebFetch(domain:x.test)"]'
 check "a declared command"         0 "held in 1" '.sandbox.excludedCommands += ["npm run build"]' mimic
 check "another repo's exemption"   1 "undeclared command: npm run build" '.sandbox.excludedCommands += ["npm run build"]' craft
 check "tighter than the standard"  0 "held in 1" '.sandbox.network.allowedDomains = []'

@@ -1369,7 +1369,8 @@ script that runs nowhere else.
    thing this standard forbids above the rest.
    **Every repository's sessions run in a sandbox (owner-ruled 2026-12-25).**
    Shell commands may write inside the repository and the npm cache, open local
-   ports, and reach the listed hosts. Any other host asks first. `templates/claude-sandbox.json` is the standard, and
+   ports, and reach the listed hosts. Any other host asks first.
+   `templates/claude-sandbox.json` is the standard, and
    `scripts/bootstrap-repo.sh` installs it as `.claude/settings.local.json` in
    every new repository. A repository gets a wider setting only when a check
    fails without it, and only with a reasoned row in
@@ -1378,12 +1379,17 @@ script that runs nowhere else.
    unregistered exemption; the weekly permission audit runs it. The file is never
    committed, so `fleet-conformance.sh`, which reads GitHub, cannot check it.
 
-   Four things are outside it. The everyday `gh` commands, which cannot check a
-   certificate inside, still ask as any command does. Claude's own file edits, hooks and connectors are
-   not shell commands, so the done-gate runs unsandboxed. The file is read from
-   the repository a session starts in, so a session started in `~/Projects` has
-   no sandbox. `git worktree add` cannot reach `~/Projects/.worktrees` from
-   inside; use Claude Code's own worktree tool.
+   What the sandbox does not cover:
+
+   - Everyday `gh` commands. They cannot check a certificate inside. They still
+     ask as any command does.
+   - Claude's own file edits, hooks and connectors, which are not shell commands.
+     The done-gate is a hook.
+   - A session started in `~/Projects`. The file is read from the repository a
+     session starts in.
+
+   `git worktree add` cannot reach `~/Projects/.worktrees` from inside; use Claude
+   Code's own worktree tool.
 
 5. **The new-repo bootstrap** is the creation pathway, not a checklist. From a
    clean, GitHub-current `windwardline/windwardline@main`, run

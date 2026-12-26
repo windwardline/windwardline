@@ -29,11 +29,11 @@ filter='
       (["enabled", "failIfUnavailable", "allowUnsandboxedCommands", "autoAllowBashIfSandboxed"][]
         | select($s[.] != $std[.]) | "\(.) is not \($std[.])"),
       (if $s.network.strictAllowlist == true then empty else "network.strictAllowlist is not true" end),
-      (($p.allow // [])[] | select(test("^(Edit|Write|WebFetch\\(domain:)")) | "permission rule also widens it: \(.)"),
+      (($p.allow // [])[] | select(test("^(Edit|Write)")) | "permission rule also widens it: \(.)"),
       (($p.additionalDirectories // [])[] | "additional directory also widens it: \(.)"),
       extra("command"; $s.excludedCommands; $std.excludedCommands),
       extra("write"; $s.filesystem.allowWrite; $std.filesystem.allowWrite),
-      extra("host"; $s.network.allowedDomains; $std.network.allowedDomains),
+      extra("host"; ($s.network.allowedDomains // []) + [($p.allow // [])[] | capture("^WebFetch\\(domain:(?<h>.*)\\)$").h]; $std.network.allowedDomains),
       extra("socket"; $s.network.allowUnixSockets; []),
       (($s | keys[]) as $k | select($std | has($k) | not) | "unexpected setting: \($k)"),
       (($s.filesystem // {} | keys[]) as $k | select($std.filesystem | has($k) | not) | "unexpected setting: filesystem.\($k)"),
@@ -41,10 +41,18 @@ filter='
     end'
 
 found=0 fail=0
+# The owner's own files reach every repository. They hold no sandbox block, and a
+# site approved there needs a row under the repository name "all".
 if [ "$root" = /Users/peacock/Projects ]; then
-  for f in settings.json settings.local.json; do
-    [ ! -e "/Users/peacock/.claude/$f" ] || jq -e '(has("sandbox") | not) and ([(.permissions.allow // [])[] | select(test("^(Edit|Write|WebFetch\\(domain:)"))] + (.permissions.additionalDirectories // []) == [])' "/Users/peacock/.claude/$f" >/dev/null 2>&1 \
-      || { echo "~/.claude/$f widens every sandbox, or it could not be read"; fail=1; }
+  for f in /Users/peacock/.claude/settings.json /Users/peacock/.claude/settings.local.json; do
+    [ -e "$f" ] || continue
+    jq -e -s --rawfile register "$register" '
+      [$register | split("\n")[] | split("\t") | select(.[0] == "all" and .[1] == "host") | .[2]] as $hosts
+      | length == 1 and (.[0] | (has("sandbox") | not)
+        and ((.permissions.additionalDirectories // []) == [])
+        and ([(.permissions.allow // [])[] | select(test("^(Edit|Write)"))] == [])
+        and ([(.permissions.allow // [])[] | capture("^WebFetch\\(domain:(?<h>.*)\\)$").h] - $hosts == []))' "$f" >/dev/null 2>&1 \
+      || { echo "$f widens every sandbox, or it could not be read"; fail=1; }
   done
 fi
 for git in "$root"/*/.git; do
