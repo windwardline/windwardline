@@ -30,6 +30,7 @@ check "hosts no longer strict"     1 "strictAllowlist is not true" '.sandbox.net
 check "an edit permission"         1 "also widens it: Edit(//etc/**)" '.permissions.allow = ["Edit(//etc/**)"]'
 check "an extra directory"         1 "additional directory also widens it: /x" '.permissions.additionalDirectories = ["/x"]'
 check "a site approval"            1 "undeclared host: x.test" '.permissions.allow = ["WebFetch(domain:x.test)"]'
+check "a site rule it cannot parse" 1 "undeclared host: WebFetch(domain:x.test) " '.permissions.allow = ["WebFetch(domain:x.test) "]'
 check "a declared command"         0 "held in 1" '.sandbox.excludedCommands += ["npm run build"]' mimic
 check "another repo's exemption"   1 "undeclared command: npm run build" '.sandbox.excludedCommands += ["npm run build"]' craft
 check "tighter than the standard"  0 "held in 1" '.sandbox.network.allowedDomains = []'
@@ -44,6 +45,20 @@ cat templates/claude-sandbox.json templates/claude-sandbox.json >"$f/settings.lo
 cp templates/claude-sandbox.json "$f/settings.local.json"
 echo '{"sandbox":{"excludedCommands":["*"]}}' >"$f/settings.json"; refused "a second file that widens it" "sandbox settings also in"
 echo '{' >"$f/settings.json";                                     refused "an unreadable second file" "sandbox settings also in"
+rm "$f/settings.json"; mkdir -p "$TMP/user"
+user() { # name, expected exit, the owner's settings
+  local out rc; printf '%s' "$3" >"$TMP/user/settings.json"
+  out=$(bash scripts/sandbox-audit.sh "$TMP/projects" "$TMP/user" 2>&1); rc=$?
+  if [ "$rc" -eq "$2" ]; then echo "ok   owner's file: $1"; else echo "FAIL owner's file: $1: exit $rc: $out"; fail=1; fi
+}
+user "plain"                 0 '{"permissions":{"allow":["Bash(ls)"]}}'
+user "a registered site"     0 '{"permissions":{"allow":["WebFetch(domain:medium.com)"]}}'
+user "an unregistered site"  1 '{"permissions":{"allow":["WebFetch(domain:x.test)"]}}'
+user "an unparsed site rule" 1 '{"permissions":{"allow":["WebFetch(domain:medium.com) "]}}'
+user "an edit permission"    1 '{"permissions":{"allow":["Write(//etc/**)"]}}'
+user "an extra directory"    1 '{"permissions":{"additionalDirectories":["/x"]}}'
+user "a sandbox block"       1 '{"sandbox":{}}'
+user "an empty file"         1 ''
 mkdir -p "$TMP/empty"
 bash scripts/sandbox-audit.sh "$TMP/empty" >/dev/null 2>&1
 if [ $? -eq 2 ]; then echo "ok   an empty root is not a pass"; else echo "FAIL an empty root is not a pass"; fail=1; fi

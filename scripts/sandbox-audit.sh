@@ -1,5 +1,5 @@
 #!/bin/bash
-# sandbox-audit.sh [PROJECTS_ROOT]
+# sandbox-audit.sh [PROJECTS_ROOT [OWNER_CLAUDE_DIR]]
 # Every repository under ~/Projects runs its Claude Code sessions in a sandbox.
 # The setting lives in an untracked local file, so nothing but this read notices
 # it go. Repositories are found, never listed, so a new one cannot be missed.
@@ -10,6 +10,8 @@
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd) || exit 2
 root=${1:-/Users/peacock/Projects}
+owner=${2:-}
+[ $# -gt 0 ] || owner=/Users/peacock/.claude
 standard="$here/../templates/claude-sandbox.json"
 register="$here/sandbox-exemptions.tsv"
 jq -e '.sandbox.enabled == true' "$standard" >/dev/null || { echo "sandbox-audit: standard unreadable: $standard" >&2; exit 2; }
@@ -17,8 +19,11 @@ jq -e '.sandbox.enabled == true' "$standard" >/dev/null || { echo "sandbox-audit
 
 # Claude Code honours network.strictAllowlist only in user or managed settings.
 # Here an unlisted host asks first; a session nobody is watching is refused.
+# A site rule that does not parse is reported whole, never skipped.
 # shellcheck disable=SC2016
-filter='
+site='def site: select(startswith("WebFetch(domain:")) | (capture("^WebFetch\\(domain:(?<h>[^)[:space:]]+)\\)$").h // .);'
+# shellcheck disable=SC2016
+filter="$site"'
   (if length == 1 and (.[0] | type) == "object" then .[0] else error("not one object") end)
   | $standard[0].sandbox as $std
   | ($register | split("\n") | map(select(test("^[^#]")) | split("\t"))) as $rows
@@ -33,7 +38,7 @@ filter='
       (($p.additionalDirectories // [])[] | "additional directory also widens it: \(.)"),
       extra("command"; $s.excludedCommands; $std.excludedCommands),
       extra("write"; $s.filesystem.allowWrite; $std.filesystem.allowWrite),
-      extra("host"; ($s.network.allowedDomains // []) + [($p.allow // [])[] | capture("^WebFetch\\(domain:(?<h>.*)\\)$").h]; $std.network.allowedDomains),
+      extra("host"; ($s.network.allowedDomains // []) + [($p.allow // [])[] | site]; $std.network.allowedDomains),
       extra("socket"; $s.network.allowUnixSockets; []),
       (($s | keys[]) as $k | select($std | has($k) | not) | "unexpected setting: \($k)"),
       (($s.filesystem // {} | keys[]) as $k | select($std.filesystem | has($k) | not) | "unexpected setting: filesystem.\($k)"),
@@ -43,15 +48,15 @@ filter='
 found=0 fail=0
 # The owner's own files reach every repository. They hold no sandbox block, and a
 # site approved there needs a row under the repository name "all".
-if [ "$root" = /Users/peacock/Projects ]; then
-  for f in /Users/peacock/.claude/settings.json /Users/peacock/.claude/settings.local.json; do
+if [ -n "$owner" ]; then
+  for f in "$owner/settings.json" "$owner/settings.local.json"; do
     [ -e "$f" ] || continue
-    jq -e -s --rawfile register "$register" '
+    jq -e -s --rawfile register "$register" "$site"'
       [$register | split("\n")[] | split("\t") | select(.[0] == "all" and .[1] == "host") | .[2]] as $hosts
       | length == 1 and (.[0] | (has("sandbox") | not)
         and ((.permissions.additionalDirectories // []) == [])
         and ([(.permissions.allow // [])[] | select(test("^(Edit|Write)"))] == [])
-        and ([(.permissions.allow // [])[] | capture("^WebFetch\\(domain:(?<h>.*)\\)$").h] - $hosts == []))' "$f" >/dev/null 2>&1 \
+        and ([(.permissions.allow // [])[] | site] - $hosts == []))' "$f" >/dev/null 2>&1 \
       || { echo "$f widens every sandbox, or it could not be read"; fail=1; }
   done
 fi
