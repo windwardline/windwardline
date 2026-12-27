@@ -48,9 +48,9 @@ if [ "$got" = 2,3 ]; then echo "ok   gh wildcards are still reported"; else echo
 # A shell handed a wildcard runs anything. Two sat on standing allow in the
 # workspace file, one behind the DNS admin key, and this audit said "clean".
 got=$(printf '%s\n' "\"Bash(bash -c ' *)\"," '"Bash(zsh -lc *)",' "\"Bash(wl-secret a=B -- /bin/sh -c ' *)\"," '"Bash(bash -c:*)",' \
-  '"Bash(bash *)",' '"Bash(/bin/sh:*)",' '"Bash(bash -e -o pipefail -c *)",' "\"Bash(bash -c 'wl-secret a=B -- npm *)\"," \
+  '"Bash(bash *)",' '"Bash(/bin/sh:*)",' '"Bash(bash -e -o pipefail -c *)",' '"Bash(tcsh -c *)",' '"Bash(bash --rcfile x -c *)",' "\"Bash(bash -c 'wl-secret a=B -- npm *)\"," \
   "\"Bash(zsh -c 'stripe get /v1/account')\"," '"Bash(bash scripts/x.sh *)",' '"Bash(git show:*)",' '"Bash(ssh *)",' "\"Bash(sh -c 'ls *.md')\"" | grep -nE "$LOCAL_BAD" | cut -d: -f1 | paste -sd, -)
-if [ "$got" = 1,2,3,4,5,6,7,8 ]; then echo "ok   shell wildcards are reported, fixed commands are not"; else echo "FAIL shell wildcards: got lines $got"; fail=1; fi
+if [ "$got" = 1,2,3,4,5,6,7,8,9,10 ]; then echo "ok   shell wildcards are reported, fixed commands are not"; else echo "FAIL shell wildcards: got lines $got"; fail=1; fi
 left=$(grep -nE "$LOCAL_BAD" templates/claude-sandbox.json)
 if [ -n "$LOCAL_BAD" ] && [ -z "$left" ]; then echo "ok   the sandbox standard raises no permission finding"; else echo "FAIL the sandbox standard is flagged: $left"; fail=1; fi
 exit "$fail"
