@@ -583,7 +583,9 @@ the agent got wrong.
    not hold. A finding survives only if the refuter personally verified it.
    Expect to kill a fifth; expect some to come back worse than filed. Finding
    and refuting are different jobs, and one pass doing both protects its own
-   conclusions.
+   conclusions. In Claude Code the `refuter` agent (`~/.claude/agents/refuter.md`) is
+   that pass. It can read and nothing else, and names the command that would settle
+   what reading cannot.
 3. **VERIFY YOURSELF.** Re-derive every load-bearing claim personally rather
    than relaying an agent's word — especially any claim about to be acted on,
    and any claim that flatters the work. Two traps, both paid for: a DELTA is
@@ -672,11 +674,14 @@ that failed was not a review: re-run it, or say in the pull request why the chan
 merges without one. Dependabot pull requests skip the review and merge on the
 other gates.
 
-### A large feature cites its spec
+### A large change cites its spec
 
-A `feat` pull request that changes more than 400 lines, lockfiles aside, carries
-one line in its description: `Spec: <path or link>`, or `Spec: none` and the
-reason. The spec is written before the code and may be a page. The review
+A pull request that changes more than 400 lines, lockfiles aside, carries one line
+in its description: `Spec: <path or link>`, or `Spec: none` and the reason. The
+title does not matter: the rule first read only `feat`, and 7 of 11 pull
+requests that size, found across seven repositories on 2026-12-26, were called
+something else. The
+spec is written before the code and may be a page. The review
 workflow measures this on every pull request and reports a missing line as its
 first finding, which then needs an outcome like any other. It reports; it does
 not block, so `scripts/fleet-conformance.sh` has nothing to check.
@@ -1390,7 +1395,15 @@ script that runs nowhere else.
    - Claude's own file edits, hooks and connectors, which are not shell commands.
      The done-gate is a hook.
    - A session started in `~/Projects`. The file is read from the repository a
-     session starts in.
+     session starts in, so work on one repository starts in that repository.
+
+   **Connectors ask before they change anything (2026-12-26).** The ask rules
+   cover shell commands, so `stripe` and `supabase db push` prompted while the same
+   change through a connector did not. `~/.claude/hooks/connector-write-guard.py`
+   asks before any connector call that is not plainly a read, including from a
+   connector added later, and blocks the call if it fails itself. Gmail, Drive and
+   Claude Docs are outside it, under the owner's standing mail and filing rules.
+   `scripts/permission-audit.sh` asserts that it is registered.
 
    `git worktree add` cannot reach `~/Projects/.worktrees` from inside; use Claude
    Code's own worktree tool.

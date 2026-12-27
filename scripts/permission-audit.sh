@@ -42,6 +42,11 @@ jq -e '[.hooks.SessionStart[]?.hooks[]?.command] | any(test("settings-hygiene-gu
 # night of 2026-09-27. The prose rule in ~/AGENTS.md asks; this enforces it.
 jq -e '[.hooks.PreToolUse[]?.hooks[]?.command] | any(test("json-interpreter-guard"))' "$G" >/dev/null 2>&1 \
   || say "global hooks: json-interpreter guard not registered"
+# The connector guard asks before an MCP tool changes a live account: the ask rules
+# fence only the shell, and the sandbox does not cover connectors. It must fail
+# closed, because a hook that crashes otherwise lets the call through.
+jq -e '[.hooks.PreToolUse[]? | select((.matcher // "") | IN("", "*", "mcp__.*")) | .hooks[]? | select((.command // "") | test("/connector-write-guard\\.py$")) | .onFailure == "block"] | any' "$G" >/dev/null 2>&1 \
+  || say "global hooks: connector-write guard not registered for every connector, or not set to block on failure"
 # User-level, not workspace: project settings load only from the folder a session
 # starts in, so a workspace registration gated no session started inside a repo.
 jq -e '[.hooks.Stop[]?.hooks[]?.command] | any(test("/done-gate\\.sh$"))' "$G" >/dev/null 2>&1 \
@@ -104,7 +109,12 @@ jq -e '[.hooks.PostToolUse[]? | select((.matcher // "") as $m | $m == "" or $m =
 # Measured before adding: across all 1,004 allow/ask/deny entries in the 11
 # settings files on the machine, the five clauses flag exactly those twelve,
 # all on allow, and nothing in ask or deny.
-LOCAL_BAD='gh (api|pr|repo|auth|workflow) \*|security (dump-keychain|find-(generic|internet)-password|export|unlock-keychain)|security (delete|add|set)-(generic|internet)-password|Bash\((chmod \+x )?/tmp/|[( '"'"'"](python[0-9]?|bash|sh|zsh|node|ruby|perl) /tmp/|osascript \*|cloudflare-api__execute|launchctl (load|unload|bootstrap|bootout|submit) \*|(claude|codex|docker|agy) mcp(:| )\*|python[0-9]? -c|python[0-9]? -\)|node[^)]* -e|npm run \*|Bash\(npx[^)]*\*|apply_migration|execute_sql|execute_zapier_write|Read\(//Users/peacock/\*\*|postgres(ql)?://[^"]*:[^@"]{6,}@|wrangler login|brew install \*|git reset \*|git rm \*'
+#
+# shell-wildcard, added 2026-12-26: `Bash(bash -c ' *)` and a `wl-secret
+# <credential> -- sh -c ' *)` hand a shell anything, the second with a live key in
+# its environment. Four sat in ~/Projects/.claude/settings.local.json while this
+# audit said clean: the interpreter rule above reads only the global file.
+LOCAL_BAD='gh (api|pr|repo|auth|workflow) \*|security (dump-keychain|find-(generic|internet)-password|export|unlock-keychain)|security (delete|add|set)-(generic|internet)-password|Bash\((chmod \+x )?/tmp/|[( '"'"'"](python[0-9]?|bash|sh|zsh|node|ruby|perl) /tmp/|[ (/"'"'"'](ba|z|da|a|k|mk|c|tc|fi)?sh(( -[^ "]+( [^- "][^ "]*)?)* -[a-z]*c([^"]|\\")*|( -[^ "]+| -[a-zA-Z]*[oO] [^- "][^ "]*| --(rcfile|init-file) [^ "]+)*( ?|:))\*\)|osascript \*|cloudflare-api__execute|launchctl (load|unload|bootstrap|bootout|submit) \*|(claude|codex|docker|agy) mcp(:| )\*|python[0-9]? -c|python[0-9]? -\)|node[^)]* -e|npm run \*|Bash\(npx[^)]*\*|apply_migration|execute_sql|execute_zapier_write|Read\(//Users/peacock/\*\*|postgres(ql)?://[^"]*:[^@"]{6,}@|wrangler login|brew install \*|git reset \*|git rm \*'
 while IFS= read -r f; do
   hits=$(grep -nE "$LOCAL_BAD" "$f" 2>/dev/null | cut -d: -f1 | paste -sd, -)
   [ -z "$hits" ] || say "$f: forbidden entries at line(s) $hits"

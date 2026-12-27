@@ -71,7 +71,7 @@ jobs:
           echo "review=$review" >> "$GITHUB_OUTPUT"
           echo "Review credential: $cred"
           echo "Review: $review ($reason)"
-      # FLEET.md, "A large feature cites its spec". Measured here so the review
+      # FLEET.md, "A large change cites its spec". Measured here so the review
       # reports a fact rather than an impression. It reads the live pull request,
       # because a re-run replays the original event with the old description.
       # It never fails the job: an unreadable pull request is `unknown`.
@@ -82,10 +82,10 @@ jobs:
           PULL: repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}
         run: |
           spec=unknown lines=unread
-          if title=$(gh api "$PULL" --jq .title) && body=$(gh api "$PULL" --jq '.body // ""') &&
+          if body=$(gh api "$PULL" --jq '.body // ""') &&
              files=$(gh api --paginate "$PULL/files?per_page=100" --jq '.[] | "\(.additions + .deletions) \(.filename)"'); then
             lines=$(printf '%s\n' "$files" | awk '!/(package-lock\.json|pnpm-lock\.yaml|yarn\.lock)$/ { n += $1 } END { print n + 0 }')
-            if ! grep -qE '^feat(\([^)]*\))?!?:' <<<"$title" || [ "$lines" -le 400 ]; then
+            if [ "$lines" -le 400 ]; then
               spec=not-needed
             elif grep -qiE '^spec: +(https?://[^ ]+|[^ ]+\.md|none[^a-z]+[a-z].{11,})' <<<"$body"; then
               spec=cited
@@ -153,7 +153,7 @@ jobs:
 
             The gate measured this pull request's spec status as
             `${{ needs.gate.outputs.spec }}`. If it is `missing`, make that your
-            first finding: a feature over 400 lines needs a line in the pull
+            first finding: a change over 400 lines needs a line in the pull
             request description reading `Spec: <path or link>`, or `Spec: none`
             with the reason. If it is `cited`, check the diff against that spec
             when it is in this repository. Otherwise do not mention it.
