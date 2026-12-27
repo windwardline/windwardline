@@ -49,7 +49,7 @@ class ClaudeReviewGateTest < Minitest::Test
 
   BIG = "300 src/a.ts\n101 src/b.ts\n"
 
-  def test_a_large_feature_without_a_spec_is_missing_one
+  def test_a_large_change_without_a_spec_is_missing_one
     ["", "Adds a thing.", "Spec: none", "Spec: none.", "The spec: docs/x.md is old", "Spec:"].each do |body|
       assert_equal "missing", spec(title: "feat(ui): add a thing", body: body, files: BIG), body.inspect
     end
@@ -62,10 +62,14 @@ class ClaudeReviewGateTest < Minitest::Test
     end
   end
 
-  def test_only_large_features_need_one
+  def test_the_title_does_not_matter
+    ["fix: large", "chore(x): move", "docs: rewrite", "no type at all"].each do |title|
+      assert_equal "missing", spec(title: title, body: "", files: BIG), title
+    end
+  end
+
+  def test_only_large_changes_need_one
     assert_equal "not-needed", spec(title: "feat: small", body: "", files: "400 a.ts\n")
-    assert_equal "not-needed", spec(title: "fix: large", body: "", files: BIG)
-    assert_equal "not-needed", spec(title: "feature flags", body: "", files: BIG)
     assert_equal "not-needed", spec(title: "feat: deps", body: "", files: "9000 package-lock.json\n9000 web/pnpm-lock.yaml\n5 a.ts\n")
   end
 

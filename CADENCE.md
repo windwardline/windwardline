@@ -186,7 +186,7 @@ owner-decision items last. Its eight steps are the complete pathway named by
    means the updater is still running after 15 minutes or is wedged; report it
    and do not read step 5 as clean.
    - Permission surface: `scripts/permission-audit.sh` (this repo) exits
-     clean — no interpreter or task-runner wildcards on standing allow,
+     clean — no interpreter, shell (`bash -c *`) or task-runner wildcards on standing allow,
      credential reads ask-gated, no fence-defeating local wildcards, no
      connection-string material in any settings file, house skills present,
      and — since 2026-08-11 — `~/.claude/settings.local.json` in scope. That
@@ -195,8 +195,8 @@ owner-decision items last. Its eight steps are the complete pathway named by
      forbidden grants, a keychain read among them, defeating the very ask
      fence this audit asserts two checks earlier. Depth is 5 so a
      settings.local.json inside a git worktree is not invisible either,
-     the machine guard hooks registered (repo-location and json-interpreter
-     PreToolUse, settings-hygiene SessionStart — the last strips forbidden
+     the machine guard hooks registered (repo-location, json-interpreter and
+     connector-write PreToolUse, settings-hygiene SessionStart — the last strips forbidden
      local grants same-day; this audit is its weekly backstop). The guard's
      patterns and this audit's `LOCAL_BAD` must forbid the same set, and ops
      `tests/test_permission_patterns_in_sync.py` asserts it rather than a
@@ -441,6 +441,12 @@ owner-decision items last. Its eight steps are the complete pathway named by
      never repeat it the same day. Exit 1 is a finding: read the raw output
      before changing a prompt, since the grader can be the fault. Exit 2 is
      incomplete and never a pass.
+   - **Instruction evals** — run `agent-evals.py --if-changed` in `windwardline/ops`
+     (private). Nine headless sessions get the live instructions and a throwaway
+     repository, and are graded on what they did. It runs only when `~/AGENTS.md`, the
+     settings, a skill, an agent or a hook changed since the last full pass. Exit 1
+     names a rule that no longer holds: read that case before editing the rule, since
+     the grader can be the fault. Exit 2 is incomplete and never a pass.
    - `gh auth status` healthy.
 6. **Stray-repo sweep** — `.git` directories under `$HOME` outside
    `~/Projects` and client-internal zones; propose a safe move for any found.
@@ -457,6 +463,10 @@ owner-decision items last. Its eight steps are the complete pathway named by
    did not open. Enumerate `~/Projects/.remember` **and**
    `~/Projects/*/.remember`, and read whichever have moved this week. A quiet
    root is not a quiet week.
+   **Then read three raw sessions.** `trajectory-sample.py` in `windwardline/ops`
+   names the one with the most failed calls, the one with the largest context and one
+   at random, with the line of each failure. A summary omits what the agent did not
+   notice, so open them at those lines. Exit 2 means there was nothing to read.
 8. **Meta-snapshot** — run `snapshot.sh` in `windwardline/ops` (private):
    versions the canonical standards file, global and workspace agent config,
    hooks, and agent memory. Lands by PR; aborts on key-shaped content.
