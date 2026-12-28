@@ -100,7 +100,7 @@ DFIX=$ROOT/tests/fixtures/discover
 # is answered from fixture files in $GH_FIX, and argv is logged to $GH_LOG.
 #   repos.json                 one page of /installation/repositories
 #   tree-NAME.json | .409      git tree (a .409 marker answers "empty repository")
-#   ci-NAME.yml, pkg-NAME.json contents of the file in the repo
+#   ci-NAME.yml, security-NAME.yml, pkg-NAME.json contents of the file in the repo
 # Anything absent answers 404, so an unplanned request fails loudly.
 make_gh_stub() {
   mkdir -p "$TMP/bin"
@@ -135,6 +135,10 @@ case $endpoint in
     name=$(printf '%s' "$endpoint" | cut -d/ -f3)
     [ -e "$GH_FIX/ci-$name.yml" ] || notfound
     cat "$GH_FIX/ci-$name.yml" ;;
+  repos/*/*/contents/.github/workflows/security.yml*)
+    name=$(printf '%s' "$endpoint" | cut -d/ -f3)
+    [ -e "$GH_FIX/security-$name.yml" ] || notfound
+    cat "$GH_FIX/security-$name.yml" ;;
   repos/*/*/contents/package.json*)
     name=$(printf '%s' "$endpoint" | cut -d/ -f3)
     [ -e "$GH_FIX/pkg-$name.json" ] || notfound
@@ -170,7 +174,7 @@ discover_derives_population() {
   discover
   check 'discover: exit 0' "$rc" 0
   check 'discover: five repos, sorted, archived and lockfile-free excluded' "$(printf '%s' "$out" | jq -c .)" \
-    '[{"repo":"craft","default_branch":"main","lockfiles":["package-lock.json"],"node_major":"24","package_manager":"npm"},{"repo":"levelflow-cloud","default_branch":"main","lockfiles":["apps/web/package-lock.json","package-lock.json"],"node_major":"24","package_manager":"npm"},{"repo":"mimic","default_branch":"main","lockfiles":["package-lock.json"],"node_major":"24","package_manager":"npm"},{"repo":"pathfinder","default_branch":"main","lockfiles":["pnpm-lock.yaml"],"node_major":"24","package_manager":"pnpm@10.34.5"},{"repo":"thats-extra","default_branch":"main","lockfiles":["package-lock.json"],"node_major":"24","package_manager":"npm"}]'
+    '[{"repo":"craft","default_branch":"main","lockfiles":["package-lock.json"],"node_major":"24","package_manager":"npm","osv_scanner_version":"v2.8.0"},{"repo":"levelflow-cloud","default_branch":"main","lockfiles":["apps/web/package-lock.json","package-lock.json"],"node_major":"24","package_manager":"npm","osv_scanner_version":"v2.8.0"},{"repo":"mimic","default_branch":"main","lockfiles":["package-lock.json"],"node_major":"24","package_manager":"npm","osv_scanner_version":"v2.8.0"},{"repo":"pathfinder","default_branch":"main","lockfiles":["pnpm-lock.yaml"],"node_major":"24","package_manager":"pnpm@10.34.5","osv_scanner_version":"v2.7.1"},{"repo":"thats-extra","default_branch":"main","lockfiles":["package-lock.json"],"node_major":"24","package_manager":"npm","osv_scanner_version":"v2.8.0"}]'
   case $(cat "$TMP/gh.log") in
     *'installation/repositories'*'--paginate'*) ok 'discover: reads every page of the installation' ;;
     *) not_ok "discover: no --paginate on the installation call: $(cat "$TMP/gh.log")" ;;
@@ -309,6 +313,31 @@ no_declared_node_major_errors() {
   sed -i.bak "s/node-version: '24'/node-version: 24.1.0/" "$TMP/fx/ci-craft.yml"
   discover
   check 'node-version 24.1.0 gives major "24"' "$(printf '%s' "$out" | jq -r '.[0].node_major')" '24'
+}
+
+# The scanner a leg installs is the one its repo's own gate pins.
+scanner_version_comes_from_the_gate() {
+  local f=$TMP/fx/security-craft.yml bad
+  fresh_fix
+  rm "$f"
+  discover
+  check_fail 'no security.yml' "$rc" 1 "$err" 'craft: no osv-scanner version'
+  fresh_fix
+  sed -i.bak '/uses:/d' "$f"
+  discover
+  check_fail 'no reusable scan pin' "$rc" 1 "$err" 'craft: no osv-scanner version'
+  # The tag becomes part of a download URL, so nothing but a release tag passes.
+  for bad in '' '# v2' '# v2.8.0/../../evil' '# main'; do
+    fresh_fix
+    BAD=$bad perl -pi -e 's/# v2\.8\.0/$ENV{BAD}/' "$f"
+    discover
+    check_fail "scan pin comment '$bad'" "$rc" 1 "$err" 'craft: no osv-scanner version'
+  done
+  fresh_fix
+  sed -n '/^  dependencies:/,$p' "$f" | sed 's/dependencies/again/; s/v2\.8\.0/v2.7.1/' >"$TMP/second"
+  cat "$TMP/second" >>"$f"
+  discover
+  check_fail 'two gates on two versions' "$rc" 1 "$err" 'craft: no osv-scanner version'
 }
 
 tree_fetch_failure_is_not_skipped() {
@@ -1639,6 +1668,15 @@ mutation_tooling_token() {
   fi
 }
 
+# Mutation (j2): an unchecked pin comment would reach the download URL.
+# shellcheck disable=SC2016 # the fragment is script text, not an expansion
+mutation_scanner_version_check() {
+  mutate j2 '[[ $scanner =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] ||' 'true ||' scanner_version_comes_from_the_gate
+  [ "$mutant_failures" -lt 0 ] && return
+  if [ "$mutant_failures" -gt 0 ]; then ok 'mutation (j2): an unchecked scanner version is caught by scanner_version_comes_from_the_gate'
+  else not_ok 'mutation (j2) survived'; fi
+}
+
 # Mutation (b): a discover that returns [] and exits 0 is caught.
 mutation_empty_population() {
   local m=$TMP/mut-b
@@ -1851,6 +1889,7 @@ discover_single_repo
 pnpm_needs_package_manager
 discover_rejects_bad_package_manager
 no_declared_node_major_errors
+scanner_version_comes_from_the_gate
 tree_fetch_failure_is_not_skipped
 installation_listing_failure_fails
 dispatcher_usage
@@ -1915,6 +1954,7 @@ mutation_unscoped_header
 mutation_files_check
 mutation_fresh_head_pin
 mutation_discover_mode_check
+mutation_scanner_version_check
 mutation_remediate_regular_file
 mutation_pnpm_soak_check
 mutation_pnpm_exempt_check

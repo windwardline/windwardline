@@ -3,7 +3,8 @@
 #
 #   osv-remediate.sh discover [--repo NAME]
 #       Print a JSON array, one object per fleet repo that has a lockfile:
-#       {repo, default_branch, lockfiles, node_major, package_manager}.
+#       {repo, default_branch, lockfiles, node_major, package_manager,
+#       osv_scanner_version}. The last is the tag on that repo's own scan gate.
 #       Needs an App installation token in GH_TOKEN (gh api /installation/repositories).
 #   osv-remediate.sh remediate --target JSON [--dry-run] [--ref REF] [--now EPOCH]
 #       Act on one discover object: scan its lockfiles, then report it clean,
@@ -18,6 +19,7 @@ set -euo pipefail
 here=$(cd "$(dirname "$(readlink -f "$0" 2>/dev/null || echo "$0")")" && pwd)
 LIB="$here/lib"
 NODE_MAJOR_HELPER="$here/osv_node_major.rb"
+YAML_INSPECTOR="$here/actions_yaml_inspector.rb"
 DIFF_HELPER="$here/osv_lockfile_diff.rb"
 RELEASE_AGE_HELPER="$here/osv_pnpm_release_age.rb"
 OWNER=windwardline
@@ -118,10 +120,25 @@ discover() {
     major=$(printf '%s' "$ci" | ruby "$NODE_MAJOR_HELPER" 2>"$api_err") ||
       die "$name: no declared Node major ($(cat "$api_err"))"
 
+    # The leg scans with the version the repo's gate uses, or it could call a
+    # lockfile clean that the gate still fails. Dependabot moves the pins, and
+    # its tag comment is what verify-action-pins.sh proves against the SHA.
+    # The tag names a download, so only a plain release tag passes.
+    local security scanner
+    security=$(api_raw "repos/$full/contents/.github/workflows/security.yml?ref=$branch") ||
+      die "$name: no osv-scanner version (security.yml unreadable: $(cat "$api_err"))"
+    scanner=$(printf '%s' "$security" | ruby "$YAML_INSPECTOR" uses 2>"$api_err" | jq -r '
+      [.[] | select(.value | startswith("google/osv-scanner-action/.github/workflows/osv-scanner-reusable.yml@"))
+       | .comment_token] | unique | join(",")') ||
+      die "$name: no osv-scanner version ($(cat "$api_err"))"
+    [[ $scanner =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] ||
+      die "$name: no osv-scanner version (the scan gate's pin comments read '$scanner'; want one release tag)"
+
     results=$(printf '%s' "$results" | jq -c \
       --arg repo "$name" --arg branch "$branch" --argjson lockfiles "$lockfiles" \
-      --arg major "$major" --arg pm "$pm" \
-      '. + [{repo: $repo, default_branch: $branch, lockfiles: $lockfiles, node_major: $major, package_manager: $pm}]')
+      --arg major "$major" --arg pm "$pm" --arg scanner "$scanner" \
+      '. + [{repo: $repo, default_branch: $branch, lockfiles: $lockfiles, node_major: $major, package_manager: $pm,
+             osv_scanner_version: $scanner}]')
   done < <(printf '%s' "$repos" | jq -c '.[]')
 
   [ "$(printf '%s' "$results" | jq length)" -gt 0 ] ||

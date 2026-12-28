@@ -2682,8 +2682,8 @@ for r in $ALL; do
     scan_fail=1
   fi
   scan_seen=$((scan_seen + 1))
-  # The sweeper pass below compares each live scan's reusable-workflow pin tag
-  # to the scanner version the sweeper runs. The tag is the pin comment the
+  # The sweeper installs the version on each live scan's reusable-workflow pin
+  # tag, and its pass below needs at least one. The tag is the pin comment the
   # action-pin audit already proves matches the SHA.
   if ! osv_uses=$(printf '%s' "$body" | ruby "$YAML_INSPECTOR" uses 2>/dev/null); then
     die_incomplete "$r security.yml uses entries could not be parsed for the sweeper version tie."
@@ -2780,9 +2780,11 @@ fi
 # The OSV remediation sweeper (FLEET.md "Fixable advisories are remediated by
 # the fleet sweeper"). One workflow in this repo fixes every repo's lockfile
 # advisories, so the checker proves it exists with a daily cron, that its
-# latest scheduled run succeeded within 48 hours, and that it runs the same
-# osv-scanner version every repo's gate pins. A version split would let the
-# sweeper call a lockfile clean that the repo's own gate still fails. No
+# latest scheduled run succeeded within 48 hours, and that each leg installs
+# the osv-scanner version its repo's own gate pins. A version split would let
+# the sweeper call a lockfile clean that the gate still fails, and a version
+# written here splits at every release, because Dependabot moves only the pins
+# (2026-12-28). No
 # scheduled run at all is drift: a workflow that has never run proves nothing.
 echo
 sweeper_fail=0
@@ -2794,30 +2796,25 @@ if optional_content "repos/$OWNER/windwardline/contents/$sweeper_path?ref=$WINDW
   fi
   printf '%s' "$sweeper_analysis" | jq -e '
     type == "object" and (.daily_crons | type == "array")
-    and (.osv_scanner_version | type == "string" or type == "null")
+    and (.osv_scanner_versions | type == "array") and all(.osv_scanner_versions[]; type == "string")
   ' >/dev/null 2>&1 || die_incomplete "$sweeper_path inspector returned an unexpected response shape."
   if [ "$(printf '%s' "$sweeper_analysis" | jq -r '.daily_crons | length')" -eq 0 ]; then
     printf '%-22s %s\n' windwardline "sweeper:no-daily-cron"
     sweeper_fail=1
   fi
-  sweeper_version=$(printf '%s' "$sweeper_analysis" | jq -r '.osv_scanner_version // ""')
-  [ -n "$sweeper_version" ] || die_incomplete "$sweeper_path declares no OSV_SCANNER_VERSION; the version tie cannot be evaluated."
+  sweeper_versions=$(printf '%s' "$sweeper_analysis" | jq -r '.osv_scanner_versions | join(", ")')
+  # shellcheck disable=SC2016 # an Actions expression, not a shell expansion
+  if [ "$sweeper_versions" != '${{ matrix.target.osv_scanner_version }}' ]; then
+    printf '%-22s %s\n' windwardline "sweeper:scanner-version-not-derived — OSV_SCANNER_VERSION reads '$sweeper_versions', not the version discover derives from each gate pin"
+    sweeper_fail=1
+  fi
   # The dependency-scan pass dies if a live job yields no tag, so an empty
   # population means no repo has a live scan. That pass already reports each
   # missing job; this one refuses to call an unexamined tie conformant.
   if [ -z "$OSV_PIN_ROWS" ]; then
-    printf '%-22s %s\n' windwardline "sweeper:no-gate-pins — no live reusable OSV job exists to compare $sweeper_version against"
+    printf '%-22s %s\n' windwardline "sweeper:no-gate-pins — no live reusable OSV job exists to derive a scanner version from"
     sweeper_fail=1
   fi
-  while read -r pin_repo pin_tag; do
-    [ -n "$pin_repo" ] || continue
-    if [ "$pin_tag" != "$sweeper_version" ]; then
-      printf '%-22s %s\n' "$pin_repo" "sweeper:osv-version-mismatch:$pin_repo — gate pins $pin_tag, sweeper runs $sweeper_version"
-      sweeper_fail=1
-    fi
-  done <<EOF
-$OSV_PIN_ROWS
-EOF
   required_json "repos/$OWNER/windwardline/actions/workflows/fleet-osv-remediation.yml/runs?event=schedule&per_page=1" \
     "$OWNER/windwardline $sweeper_path scheduled runs"
   json_shape "$OWNER/windwardline $sweeper_path scheduled runs" '
@@ -2843,7 +2840,7 @@ else
   sweeper_fail=1
 fi
 if [ "$sweeper_fail" -eq 0 ]; then
-  echo "Remediation sweeper conformant — daily cron, latest scheduled run succeeded within 48h, osv-scanner $sweeper_version matches every gate pin."
+  echo "Remediation sweeper conformant — daily cron, latest scheduled run succeeded within 48h, each leg's osv-scanner derived from its gate pin."
 else
   fail=1
 fi

@@ -1333,7 +1333,7 @@ end
       ActionsYamlInspector.dependabot_analysis(parsed)
     end
   end
-  def test_sweeper_analysis_reads_daily_crons_and_the_scanner_version
+  def test_sweeper_analysis_reads_daily_crons_and_every_scanner_version
     parsed = parse(<<~YAML)
       name: Fleet OSV remediation
       on:
@@ -1343,12 +1343,22 @@ end
         workflow_dispatch:
       env:
         OSV_SCANNER_VERSION: v2.7.1
-      jobs: {}
+      jobs:
+        remediate:
+          runs-on: ubuntu-latest
+          env:
+            OSV_SCANNER_VERSION: v2.7.2
+          steps:
+            - run: "true"
+            - run: "true"
+              env:
+                OSV_SCANNER_VERSION: ${{ matrix.target.osv_scanner_version }}
     YAML
 
     analysis = ActionsYamlInspector.sweeper_analysis(parsed)
     assert_equal ["7 14 * * *"], analysis.fetch("daily_crons")
-    assert_equal "v2.7.1", analysis.fetch("osv_scanner_version")
+    assert_equal ["v2.7.1", "v2.7.2", "${{ matrix.target.osv_scanner_version }}"],
+                 analysis.fetch("osv_scanner_versions")
   end
 
   def test_sweeper_analysis_reports_absence_rather_than_inventing_values
@@ -1356,7 +1366,7 @@ end
 
     analysis = ActionsYamlInspector.sweeper_analysis(parsed)
     assert_equal [], analysis.fetch("daily_crons")
-    assert_nil analysis.fetch("osv_scanner_version")
+    assert_equal [], analysis.fetch("osv_scanner_versions")
   end
 
   def test_sweeper_analysis_rejects_a_non_scalar_scanner_version

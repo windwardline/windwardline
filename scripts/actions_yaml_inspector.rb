@@ -346,18 +346,24 @@ module ActionsYamlInspector
     }
   end
 
-  # The fleet OSV remediation sweeper's schedule and scanner pin. The checker
-  # compares the pin to every repo's reusable OSV job tag, so an absent env
-  # entry is reported as nil and a non-scalar one is a parse failure.
+  # The fleet OSV remediation sweeper's schedule and every OSV_SCANNER_VERSION
+  # it sets, at workflow, job or step level. The checker requires the one that
+  # discover derives, so a fixed version anywhere has to show.
   def sweeper_analysis(parsed)
     root = parsed.root
-    env = root.fetch("env", nil)
-    raise ParseError, "workflow env must be a mapping" unless env.nil? || env.is_a?(Hash)
+    jobs = root.fetch("jobs", nil)
+    raise ParseError, "workflow jobs must be a mapping" unless jobs.is_a?(Hash) && jobs.values.all?(Hash)
 
-    version = env && env["OSV_SCANNER_VERSION"]
-    raise ParseError, "OSV_SCANNER_VERSION must be a scalar" unless version.nil? || version.is_a?(String)
+    holders = [root] + jobs.values.flat_map { |job| [job, *Array(job["steps"]).grep(Hash)] }
+    versions = holders.map do |holder|
+      env = holder["env"]
+      raise ParseError, "env must be a mapping" unless env.nil? || env.is_a?(Hash)
 
-    { "daily_crons" => daily_crons(root["on"]), "osv_scanner_version" => version }
+      env && env["OSV_SCANNER_VERSION"]
+    end.compact
+    raise ParseError, "OSV_SCANNER_VERSION must be a scalar" unless versions.all?(String)
+
+    { "daily_crons" => daily_crons(root["on"]), "osv_scanner_versions" => versions }
   end
 
   def dependabot_analysis(parsed)

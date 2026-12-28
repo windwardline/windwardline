@@ -895,9 +895,11 @@ suppression_body() {
 
 sweeper_body() {
   cron="    - cron: '7 14 * * *'"
-  version=v2.5.0
+  version='${{ matrix.target.osv_scanner_version }}' root_env='  UNRELATED: x'
   [ "$MOCK_SCENARIO" = sweeper_no_daily_cron ] && cron="    - cron: '7 14 * * 1'"
-  [ "$MOCK_SCENARIO" = sweeper_version_mismatch ] && version=v2.7.1
+  [ "$MOCK_SCENARIO" = sweeper_fixed_version ] && version=v2.5.0
+  [ "$MOCK_SCENARIO" = sweeper_second_version ] && root_env='  OSV_SCANNER_VERSION: v2.5.0'
+  [ "$MOCK_SCENARIO" = sweeper_no_version ] && version=
   printf '%s\n' \
     'name: Fleet OSV remediation' \
     'on:' \
@@ -905,12 +907,13 @@ sweeper_body() {
     "$cron" \
     '  workflow_dispatch:' \
     'env:' \
-    "  OSV_SCANNER_VERSION: $version" \
+    "$root_env" \
     'jobs:' \
     '  discover:' \
     '    runs-on: ubuntu-latest' \
     '    steps:' \
     '      - run: "true"'
+  [ -z "$version" ] || printf '%s\n' '        env:' "          OSV_SCANNER_VERSION: $version"
 }
 
 emit() {
@@ -2272,7 +2275,9 @@ run_case sweeper-no-daily-cron sweeper_no_daily_cron 1 'sweeper:no-daily-cron'
 run_case sweeper-stale-run sweeper_stale_run 1 'sweeper:stale-run'
 run_case sweeper-failed-run-is-stale sweeper_failed_run 1 'sweeper:stale-run'
 run_case sweeper-no-runs sweeper_no_runs 1 'sweeper:no-runs'
-run_case sweeper-version-mismatch sweeper_version_mismatch 1 'sweeper:osv-version-mismatch:fixture'
+run_case sweeper-fixed-version sweeper_fixed_version 1 'sweeper:scanner-version-not-derived'
+run_case sweeper-second-version sweeper_second_version 1 'sweeper:scanner-version-not-derived'
+run_case sweeper-no-version sweeper_no_version 1 'sweeper:scanner-version-not-derived'
 run_case sweeper-workflow-refusal-is-incomplete sweeper_workflow_refused 2 'fleet-osv-remediation.yml.*HTTP 403|refused'
 run_case sweeper-runs-refusal-is-incomplete sweeper_runs_refused 2 'fleet-osv-remediation.yml.*HTTP 403|refused'
 run_case sweeper-tie-without-gate-pins-is-drift no_scan 1 'sweeper:no-gate-pins'

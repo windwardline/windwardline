@@ -187,6 +187,8 @@ enforces it now:
   `scripts/osv-remediate.sh` daily at 14:07 UTC, one matrix leg per repo that
   carries a lockfile. Each repo ends clean, with one lockfile-only pull request,
   or with one issue when a lockfile change cannot fix the finding. The sweeper
+  scans each repo with the osv-scanner version that repo's own gate pins, read
+  at the start of every run, so a Dependabot bump of the gate moves both. It
   edits lockfiles and nothing else. It never touches `osv-scanner.toml`,
   `package.json`, `pnpm-workspace.yaml` or overrides, so a suppression or a
   manifest change stays a human decision. A fixed version waits out a
@@ -1251,9 +1253,10 @@ script that runs nowhere else.
    fails on any match. It reports
    `sweeper:missing-workflow`, `sweeper:no-daily-cron`, `sweeper:no-runs`, and
    `sweeper:stale-run` when the latest scheduled run was not a success or is
-   older than 48 hours. It reports `sweeper:osv-version-mismatch:<repo>` when
-   the workflow's `OSV_SCANNER_VERSION` differs from that repo's reusable OSV
-   pin tag, and `sweeper:no-gate-pins` when no live pin exists to compare.
+   older than 48 hours. It reports `sweeper:scanner-version-not-derived`
+   when the workflow sets any `OSV_SCANNER_VERSION` but the one discover reads
+   from the repo's reusable OSV pin tag, and `sweeper:no-gate-pins` when no
+   live pin exists to read.
 
    It then passes the same immutable repo-to-SHA snapshot to
    `scripts/verify-action-pins.sh`, which resolves every third-party action pin
