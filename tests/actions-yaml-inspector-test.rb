@@ -1333,7 +1333,7 @@ end
       ActionsYamlInspector.dependabot_analysis(parsed)
     end
   end
-  def test_sweeper_analysis_reads_daily_crons_and_the_scanner_version
+  def test_sweeper_analysis_reads_daily_crons_and_every_scanner_version
     parsed = parse(<<~YAML)
       name: Fleet OSV remediation
       on:
@@ -1343,12 +1343,37 @@ end
         workflow_dispatch:
       env:
         OSV_SCANNER_VERSION: v2.7.1
-      jobs: {}
+      jobs:
+        remediate:
+          runs-on: ubuntu-latest
+          env:
+            OSV_SCANNER_VERSION: v2.7.2
+          steps:
+            - run: "true"
+            - run: "true"
+              env:
+                OSV_SCANNER_VERSION: ${{ matrix.target.osv_scanner_version }}
     YAML
 
     analysis = ActionsYamlInspector.sweeper_analysis(parsed)
     assert_equal ["7 14 * * *"], analysis.fetch("daily_crons")
-    assert_equal "v2.7.1", analysis.fetch("osv_scanner_version")
+    assert_equal ["v2.7.1", "v2.7.2", "${{ matrix.target.osv_scanner_version }}"],
+                 analysis.fetch("osv_scanner_versions")
+  end
+
+  def test_sweeper_analysis_reads_a_version_written_into_the_download
+    parsed = parse(<<~YAML)
+      on: workflow_dispatch
+      jobs:
+        remediate:
+          runs-on: ubuntu-latest
+          steps:
+            - run: |
+                a="https://github.com/google/osv-scanner/releases/download/${OSV_SCANNER_VERSION}"
+                b="https://github.com/google/osv-scanner/releases/download/v2.7.1/osv-scanner_linux_amd64"
+    YAML
+
+    assert_equal ["v2.7.1"], ActionsYamlInspector.sweeper_analysis(parsed).fetch("osv_scanner_versions")
   end
 
   def test_sweeper_analysis_reports_absence_rather_than_inventing_values
@@ -1356,7 +1381,7 @@ end
 
     analysis = ActionsYamlInspector.sweeper_analysis(parsed)
     assert_equal [], analysis.fetch("daily_crons")
-    assert_nil analysis.fetch("osv_scanner_version")
+    assert_equal [], analysis.fetch("osv_scanner_versions")
   end
 
   def test_sweeper_analysis_rejects_a_non_scalar_scanner_version

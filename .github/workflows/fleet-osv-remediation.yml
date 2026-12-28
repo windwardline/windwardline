@@ -37,9 +37,6 @@ concurrency:
   group: fleet-osv-remediation
   cancel-in-progress: false
 
-env:
-  OSV_SCANNER_VERSION: v2.8.0
-
 jobs:
   discover:
     name: Derive population
@@ -144,7 +141,10 @@ jobs:
         with:
           version: ${{ steps.pnpm.outputs.version }}
 
+      # The version the target repo's own scan gate pins, read by discover.
       - name: Install osv-scanner
+        env:
+          OSV_SCANNER_VERSION: ${{ matrix.target.osv_scanner_version }}
         run: |
           set -euo pipefail
           base="https://github.com/google/osv-scanner/releases/download/${OSV_SCANNER_VERSION}"
