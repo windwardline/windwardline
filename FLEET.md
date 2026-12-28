@@ -1254,8 +1254,8 @@ script that runs nowhere else.
    `sweeper:missing-workflow`, `sweeper:no-daily-cron`, `sweeper:no-runs`, and
    `sweeper:stale-run` when the latest scheduled run was not a success or is
    older than 48 hours. It reports `sweeper:scanner-version-not-derived`
-   when the workflow sets any `OSV_SCANNER_VERSION` but the one discover reads
-   from the repo's reusable OSV pin tag, and `sweeper:no-gate-pins` when no
+   when the workflow's `OSV_SCANNER_VERSION` or download URL holds anything
+   other than the version discover reads from the repo's reusable OSV pin tag, and `sweeper:no-gate-pins` when no
    live pin exists to read.
 
    It then passes the same immutable repo-to-SHA snapshot to

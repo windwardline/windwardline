@@ -347,7 +347,8 @@ module ActionsYamlInspector
   end
 
   # The fleet OSV remediation sweeper's schedule and every OSV_SCANNER_VERSION
-  # it sets, at workflow, job or step level. The checker requires the one that
+  # it sets, at workflow, job or step level, plus any version written straight
+  # into a scanner download URL. The checker requires the one that
   # discover derives, so a fixed version anywhere has to show.
   def sweeper_analysis(parsed)
     root = parsed.root
@@ -362,6 +363,11 @@ module ActionsYamlInspector
       env && env["OSV_SCANNER_VERSION"]
     end.compact
     raise ParseError, "OSV_SCANNER_VERSION must be a scalar" unless versions.all?(String)
+
+    holders.each do |holder|
+      written = holder["run"].to_s.scan(%r{osv-scanner/releases/download/([^/"'\s]+)}).flatten
+      versions += written - ["${OSV_SCANNER_VERSION}"]
+    end
 
     { "daily_crons" => daily_crons(root["on"]), "osv_scanner_versions" => versions }
   end

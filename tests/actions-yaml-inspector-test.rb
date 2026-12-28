@@ -1361,6 +1361,21 @@ end
                  analysis.fetch("osv_scanner_versions")
   end
 
+  def test_sweeper_analysis_reads_a_version_written_into_the_download
+    parsed = parse(<<~YAML)
+      on: workflow_dispatch
+      jobs:
+        remediate:
+          runs-on: ubuntu-latest
+          steps:
+            - run: |
+                a="https://github.com/google/osv-scanner/releases/download/${OSV_SCANNER_VERSION}"
+                b="https://github.com/google/osv-scanner/releases/download/v2.7.1/osv-scanner_linux_amd64"
+    YAML
+
+    assert_equal ["v2.7.1"], ActionsYamlInspector.sweeper_analysis(parsed).fetch("osv_scanner_versions")
+  end
+
   def test_sweeper_analysis_reports_absence_rather_than_inventing_values
     parsed = parse("on: workflow_dispatch\njobs: {}\n")
 
