@@ -1333,6 +1333,18 @@ end
       ActionsYamlInspector.dependabot_analysis(parsed)
     end
   end
+  # A dated suppression lapses at 00:00 UTC. The sweeper must reach that day
+  # before any repo's scan does, or every lapse mails a false failure. GitHub
+  # ran both crons about six hours late through December 2026, so the gap to
+  # the earliest scan (weekly, 09:17 UTC) is six hours.
+  def test_sweeper_runs_six_hours_before_the_earliest_scan
+    path = File.expand_path("../.github/workflows/fleet-osv-remediation.yml", __dir__)
+    crons = ActionsYamlInspector.sweeper_analysis(parse(File.read(path))).fetch("daily_crons")
+    assert_equal 1, crons.length
+    minute, hour = crons.first.split.first(2).map { |f| Integer(f, 10) }
+    assert_operator (hour * 60) + minute + 360, :<=, (9 * 60) + 17
+  end
+
   def test_sweeper_analysis_reads_daily_crons_and_every_scanner_version
     parsed = parse(<<~YAML)
       name: Fleet OSV remediation

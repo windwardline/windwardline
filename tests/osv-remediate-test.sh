@@ -1572,7 +1572,9 @@ pnpm_exempt() {
 pnpm_exempt_package_change_errors() {
   local yaml label
   for yaml in $'minimumReleaseAgeExclude:\n  - cross-spawn' $'minimumReleaseAgeExclude:\n  - cross-*' \
-    $'minimumReleaseAgeExclude:\n  - cross-spawn@7.1.0' $'minimumReleaseAgeExclude:\n  - c?oss-spawn'; do
+    $'minimumReleaseAgeExclude:\n  - cross-spawn@7.1.0' $'minimumReleaseAgeExclude:\n  - c?oss-spawn' \
+    $'minimumReleaseAgeExclude:\n  - cross-spawn@7.0.9 || 7.1.0' $'minimumReleaseAgeExclude:\n  - cross-spawn@^7.0.9' \
+    $'minimumReleaseAgeExclude:\n  - cross-*@7.0.9'; do
     label=${yaml//$'\n'/ }
     pnpm_exempt "$yaml" -
     remediate "$PATHFINDER"
@@ -1595,6 +1597,21 @@ pnpm_exemption_on_unrelated_package_ok() {
   remediate "$PATHFINDER"
   check 'unrelated exemptions: exit 0' "$rc" 0
   action 'unrelated exemptions: a PR' 'pr #90'
+}
+
+# pnpm holds every version an exact entry does not name to the soak, so a move
+# to another version is an ordinary update. pathfinder kept minimatch@11.0.10
+# after leaving it, and the sweeper refused 11.0.22 there on 2026-12-30.
+pnpm_exemption_of_another_version_ok() {
+  local yaml label
+  for yaml in $'minimumReleaseAgeExclude:\n  - cross-spawn@7.0.9' $'minimumReleaseAgeExclude:\n  - cross-spawn@7.0.9 || 7.1.1' \
+    $'minimumReleaseAgeExclude:\n  - cross-spawn@7.1.0-rc.1'; do
+    label=${yaml//$'\n'/ }
+    pnpm_exempt "$yaml" -
+    remediate "$PATHFINDER"
+    check "other version exempt ($label): exit 0" "$rc" 0
+    action "other version exempt ($label): a PR" 'pr #90'
+  done
 }
 
 pnpm_release_age_accepted() {
@@ -1945,6 +1962,7 @@ pnpm_npmrc_non_ascii_refused
 pnpm_nested_lockfile_reads_its_own_workspace
 pnpm_exempt_package_change_errors
 pnpm_exemption_on_unrelated_package_ok
+pnpm_exemption_of_another_version_ok
 mutation_lockfile_only_check
 mutation_empty_population
 mutation_tooling_token

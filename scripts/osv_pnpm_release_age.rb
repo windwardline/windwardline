@@ -13,7 +13,7 @@
 #       minimum-release-age-exclude together.
 #   osv_pnpm_release_age.rb exempt BEFORE AFTER EXCLUDE_JSON
 #       Prints, one per line, each package changed or added between two
-#       pnpm-lock.yaml files whose name an exclude entry matches.
+#       pnpm-lock.yaml files that an exclude entry exempts at its new version.
 #
 # Exits 1 with the reason on stderr when a settings file is a symlink, a
 # setting has an unreadable shape, or a file cannot be parsed. Stdlib only.
@@ -172,23 +172,38 @@ module OsvPnpmReleaseAge
     result
   end
 
-  # An entry may carry versions (`name@1.2.3`, `@s/tool-*@1.2.3`); the name
-  # alone is matched, so every version of it counts as exempt. `*` and `?`
-  # are the only wildcards.
+  EXACT_VERSION = /\A\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?\z/
+
+  # A lambda telling whether an entry exempts NAME at VERSION. `*` and `?` are
+  # the only wildcards. A plain name listing exact versions (`name@1.2.3 ||
+  # 1.2.4`) exempts those alone, as pnpm reads it. Any other version part, and
+  # a version that is not plain semver, counts as exempting every version, so
+  # an unread shape goes to a person.
   def matcher(entry)
     at = entry.rindex("@")
-    name = at&.positive? ? entry[0...at] : entry
-    Regexp.new("\\A#{Regexp.escape(name).gsub('\*', '.*').gsub('\?', '.')}\\z")
+    name, spec = at&.positive? ? [entry[0...at], entry[(at + 1)..]] : [entry, nil]
+    re = Regexp.new("\\A#{Regexp.escape(name).gsub('\*', '.*').gsub('\?', '.')}\\z")
+    versions = spec.to_s.split("||", -1).map(&:strip)
+    exact = versions.any? && !name.match?(/[*?]/) && versions.all? { |v| EXACT_VERSION.match?(v) }
+    versions = versions.map { |v| v.sub(/\+.*/, "") }
+    lambda do |n, v|
+      re.match?(n) && (!exact || !EXACT_VERSION.match?(v) || versions.include?(v.sub(/\+.*/, "")))
+    end
+  end
+
+  def name_and_version(key)
+    name = OsvLockfileDiff.pnpm_name(key)
+    [name, key.sub(%r{\A/}, "").sub(/\(.*\z/, "").delete_prefix("#{name}@")]
   end
 
   def exempt(before_path, after_path, entries)
     before = OsvLockfileDiff.load("pnpm", before_path)
     after = OsvLockfileDiff.load("pnpm", after_path)
-    names = %w[packages snapshots].flat_map do |section|
-      OsvLockfileDiff.changed_keys(before[section], after[section]).map { |k| OsvLockfileDiff.pnpm_name(k) }
+    changed = %w[packages snapshots].flat_map do |section|
+      OsvLockfileDiff.changed_keys(before[section], after[section]).map { |k| name_and_version(k) }
     end
-    patterns = entries.map { |e| matcher(e) }
-    names.uniq.sort.select { |n| patterns.any? { |re| re.match?(n) } }
+    matchers = entries.map { |e| matcher(e) }
+    changed.select { |n, v| matchers.any? { |m| m.call(n, v) } }.map(&:first).uniq.sort
   rescue OsvLockfileDiff::Unreadable => e
     raise Unreadable, e.message
   end
