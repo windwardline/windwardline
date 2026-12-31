@@ -1435,7 +1435,7 @@ extra' ;;
   repos/windwardline/levelflow-cloud/branches/main)
     emit 200 '{"name":"main","commit":{"sha":"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"}}'
     ;;
-  repos/windwardline/ops|repos/windwardline/windwardline)
+  repos/windwardline/ops|repos/windwardline/second-look|repos/windwardline/windwardline)
     repo_name=${endpoint##*/}
     [ "$MOCK_SCENARIO" = registered_repo_missing ] && [ "$repo_name" = ops ] \
       && { emit 404 '{"message":"Not Found"}'; exit $?; }
@@ -1444,7 +1444,7 @@ extra' ;;
       && { emit 200 '{"name":"ops","archived":false}'; exit $?; }
     emit 200 "{\"name\":\"$repo_name\",\"archived\":false,\"default_branch\":\"$default_branch\"}"
     ;;
-  repos/windwardline/ops/branches/*|repos/windwardline/windwardline/branches/*)
+  repos/windwardline/ops/branches/*|repos/windwardline/second-look/branches/*|repos/windwardline/windwardline/branches/*)
     repo_and_branch=${endpoint#repos/windwardline/}
     repo_name=${repo_and_branch%%/*}
     encoded_branch=${endpoint##*/}
@@ -1453,7 +1453,7 @@ extra' ;;
       && { emit 200 "{\"name\":\"$branch_name\",\"commit\":{\"sha\":\"short\"}}"; exit $?; }
     emit 200 "{\"name\":\"$branch_name\",\"commit\":{\"sha\":\"dddddddddddddddddddddddddddddddddddddddd\"}}"
     ;;
-  repos/windwardline/ops/git/trees/dddddddddddddddddddddddddddddddddddddddd\?recursive=1)
+  repos/windwardline/ops/git/trees/dddddddddddddddddddddddddddddddddddddddd\?recursive=1|repos/windwardline/second-look/git/trees/dddddddddddddddddddddddddddddddddddddddd\?recursive=1)
     tree='[]'
     emit 200 "{\"sha\":\"dddddddddddddddddddddddddddddddddddddddd\",\"truncated\":false,\"tree\":$tree}"
     ;;
@@ -1609,6 +1609,7 @@ MD
 | Repo | Why |
 |---|---|
 | `ops` | Private |
+| `second-look` | Private |
 ## Held repos
 | Repo | Behind |
 |---|---|

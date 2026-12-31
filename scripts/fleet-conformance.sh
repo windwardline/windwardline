@@ -37,7 +37,7 @@ command -v ruby >/dev/null 2>&1 || { echo "ERROR: ruby is required for fail-clos
 [ -r "$MEDIA_AUDITOR" ] || { echo "ERROR: published-media auditor is missing: $MEDIA_AUDITOR" >&2; exit 2; }
 [ -r "$SUPABASE_AUDITOR" ] || { echo "ERROR: Supabase grants auditor is missing: $SUPABASE_AUDITOR" >&2; exit 2; }
 NO_DEPLOYMENT="windwardline ops"   # mirrors FLEET.md's exceptions register exactly
-PRIVATE_BY_DESIGN="ops"     # mirrors FLEET.md's private-by-design register
+PRIVATE_BY_DESIGN="ops second-look"     # mirrors FLEET.md's private-by-design register
 # Repos the owner has reserved, which therefore lag a fleet-wide change. Named
 # and reported every run rather than skipped: a skip list that cannot say why
 # is how fleet-template sat exempt while merging eight PRs through no gate.
