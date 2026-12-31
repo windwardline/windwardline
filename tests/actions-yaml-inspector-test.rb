@@ -1335,14 +1335,16 @@ end
   end
   # A dated suppression lapses at 00:00 UTC. The sweeper must reach that day
   # before any repo's scan does, or every lapse mails a false failure. GitHub
-  # ran both crons about six hours late through December 2026, so the gap to
-  # the earliest scan (weekly, 09:17 UTC) is six hours.
+  # starts crons hours late, so the gap is six hours. This repo's security.yml
+  # carries the scan crons the checker holds every repo to.
   def test_sweeper_runs_six_hours_before_the_earliest_scan
-    path = File.expand_path("../.github/workflows/fleet-osv-remediation.yml", __dir__)
-    crons = ActionsYamlInspector.sweeper_analysis(parse(File.read(path))).fetch("daily_crons")
-    assert_equal 1, crons.length
-    minute, hour = crons.first.split.first(2).map { |f| Integer(f, 10) }
-    assert_operator (hour * 60) + minute + 360, :<=, (9 * 60) + 17
+    starts = %w[fleet-osv-remediation security].map do |name|
+      text = File.read(File.expand_path("../.github/workflows/#{name}.yml", __dir__), encoding: "UTF-8")
+      crons = text.scan(/^\s*- cron: ["']([^"']+)["']/).flatten
+      refute_empty crons, "#{name}.yml has no cron"
+      crons.map { |c| c.split.first(2).map { |f| Integer(f, 10) }.then { |m, h| (h * 60) + m } }
+    end
+    assert_operator starts[0].max + 360, :<=, starts[1].min
   end
 
   def test_sweeper_analysis_reads_daily_crons_and_every_scanner_version
