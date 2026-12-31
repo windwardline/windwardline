@@ -1133,7 +1133,7 @@ nonexistent private-by-design reservation.
 
 | Repo | Why it stays private |
 |---|---|
-| `ops` | Third-party personal data (another organization's federal Tax ID, named individuals' contact details), credential-incident history, and the machine's full Keychain inventory. No workflows, so it costs nothing. |
+| `ops` | Third-party personal data (another organization's federal Tax ID, named individuals' contact details), credential-incident history, and the machine's full Keychain inventory. |
 | `second-look` | Source of a paid App Store app (owner-approved 2026-12-31). Public code would let anyone republish it. Its checks use Linux runners, because macOS bills ten times the rate. That is a choice its `AGENTS.md` records; no checker enforces it. |
 
 Checked both directions. A repo that drops to private starts billing minutes; a
