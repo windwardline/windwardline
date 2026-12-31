@@ -184,7 +184,7 @@ enforces it now:
   ignore, never an entry without a date.
 - **Fixable advisories are remediated by the fleet sweeper.**
   `.github/workflows/fleet-osv-remediation.yml` in this repo runs
-  `scripts/osv-remediate.sh` daily at 14:07 UTC, one matrix leg per repo that
+  `scripts/osv-remediate.sh` daily at 03:07 UTC, ahead of every repo's scan, one matrix leg per repo that
   carries a lockfile. Each repo ends clean, with one lockfile-only pull request,
   or with one issue when a lockfile change cannot fix the finding. The sweeper
   scans each repo with the osv-scanner version that repo's own gate pins, read
@@ -193,8 +193,9 @@ enforces it now:
   `package.json`, `pnpm-workspace.yaml` or overrides, so a suppression or a
   manifest change stays a human decision. A fixed version waits out a
   seven-day soak: npm through `--before`, pnpm through the governing
-  `minimumReleaseAge`, which must be at least 10080 or the leg errors. A change
-  to a soak-exempt package goes to a person. Resolution is pinned to
+  `minimumReleaseAge`, which must be at least 10080 or the leg errors. A move to
+  a soak-exempt version goes to a person; an exemption naming exact versions
+  covers those alone. Resolution is pinned to
   registry.npmjs.org. Each leg's App token is scoped to its own repo and to
   contents, pull requests and issues, plus read on Dependabot alerts for the
   alert column of each PR. The App has held Issues: Read and write since

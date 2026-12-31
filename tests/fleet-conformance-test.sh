@@ -894,9 +894,9 @@ suppression_body() {
 }
 
 sweeper_body() {
-  cron="    - cron: '7 14 * * *'"
+  cron="    - cron: '7 3 * * *'"
   version='${{ matrix.target.osv_scanner_version }}' root_env='  UNRELATED: x'
-  [ "$MOCK_SCENARIO" = sweeper_no_daily_cron ] && cron="    - cron: '7 14 * * 1'"
+  [ "$MOCK_SCENARIO" = sweeper_no_daily_cron ] && cron="    - cron: '7 3 * * 1'"
   [ "$MOCK_SCENARIO" = sweeper_fixed_version ] && version=v2.5.0
   [ "$MOCK_SCENARIO" = sweeper_second_version ] && root_env='  OSV_SCANNER_VERSION: v2.5.0'
   [ "$MOCK_SCENARIO" = sweeper_no_version ] && version=

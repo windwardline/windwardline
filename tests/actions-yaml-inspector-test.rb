@@ -1333,6 +1333,20 @@ end
       ActionsYamlInspector.dependabot_analysis(parsed)
     end
   end
+  # A dated suppression lapses at 00:00 UTC. The sweeper must reach that day
+  # before any repo's scan does, or every lapse mails a false failure. GitHub
+  # starts crons hours late, so the gap is six hours. This repo's security.yml
+  # carries the scan crons the checker holds every repo to.
+  def test_sweeper_runs_six_hours_before_the_earliest_scan
+    starts = %w[fleet-osv-remediation security].map do |name|
+      text = File.read(File.expand_path("../.github/workflows/#{name}.yml", __dir__), encoding: "UTF-8")
+      crons = text.scan(/^\s*- cron: ["']([^"']+)["']/).flatten
+      refute_empty crons, "#{name}.yml has no cron"
+      crons.map { |c| c.split.first(2).map { |f| Integer(f, 10) }.then { |m, h| (h * 60) + m } }
+    end
+    assert_operator starts[0].max + 360, :<=, starts[1].min
+  end
+
   def test_sweeper_analysis_reads_daily_crons_and_every_scanner_version
     parsed = parse(<<~YAML)
       name: Fleet OSV remediation

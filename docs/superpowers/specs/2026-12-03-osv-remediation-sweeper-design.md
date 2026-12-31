@@ -66,8 +66,9 @@ never raised the alert.
 ### Where it runs
 
 - `.github/workflows/fleet-osv-remediation.yml`, in this repo.
-- Triggers: a daily cron at 14:07 UTC, after the repos' 13:17 UTC dependency
-  scans, plus `workflow_dispatch` with two inputs: `repo` (one repo, default
+- Triggers: a daily cron at 03:07 UTC, six hours before the repos' earliest
+  dependency scan (moved from 14:07 on 2026-12-30, so a lapsed suppression is
+  fixed before a scan fails on it), plus `workflow_dispatch` with two inputs: `repo` (one repo, default
   all) and `dry_run` (default false).
 - Token: `actions/create-github-app-token`, pinned to the same SHA as the
   canary, with `owner: windwardline`. The workflow's own `GITHUB_TOKEN` keeps
@@ -112,7 +113,7 @@ auto-merge lane order, not whether its dependencies are fixed.
    - pnpm: `pnpm update -r <pkgs> --lockfile-only`, which applies the repo's
      own `minimumReleaseAge` and exemptions. The sweeper reads the setting
      that governs each lockfile first and errors unless it is a plain integer
-     of at least 10080. A change to an exempt package errors for a person.
+     of at least 10080. A move to an exempt version errors for a person.
      The sweeper never adds an exemption.
 
    Why: the PR merges unattended, and a fresh release is the supply-chain

@@ -13,8 +13,12 @@
 name: Fleet OSV remediation
 
 on:
+  # Six hours ahead of the earliest repo scan (Monday 09:17 UTC), because GitHub
+  # starts crons hours late. On the day a dated suppression lapses, the fix
+  # merges before a scan can fail on it.
+  # tests/actions-yaml-inspector-test.rb holds the gap.
   schedule:
-    - cron: '7 14 * * *'
+    - cron: '7 3 * * *'
   workflow_dispatch:
     inputs:
       repo:

@@ -675,7 +675,7 @@ remediate() {
     ruby "$DIFF_HELPER" --kind "$kind" --before "$work/lock.before" --after "$clone/$p" \
       --allow "$(jq -r --arg p "$p" '[.fixable[] | select(.lockfiles | index($p)) | .package] | unique | join(",")' "$work/findings.json")" \
       2>"$work/diff.err" || fail "lockfile diff of $p: $(cat "$work/diff.err")"
-    # A package the repo exempts from the soak resolves at any age. That stays
+    # A version the repo exempts from the soak resolves at any age. That stays
     # a human decision, so a change to one never rides an unattended merge.
     if [ "$kind" = pnpm ] && [ "${exempt_of[$p]}" != '[]' ]; then
       hits=$(untrusted ruby "$RELEASE_AGE_HELPER" exempt "$work/lock.before" "$clone/$p" "${exempt_of[$p]}" 2>"$work/age.err") ||
