@@ -1094,9 +1094,9 @@ and `CLAUDE.md` are not read, nor are this file and the script in this repositor
 `ops` is private and publishes nothing; the visibility audit fails if that changes.
 The check reads source, not the rendered page, so it cannot tell whether a link is
 easy to find, whether a subject names the right app, or what an address built
-entirely from variables becomes. A Reply-To set in a
-provider's dashboard is out of its sight, and so is an App Store product, which
-names no origin.
+entirely from variables becomes. The Reply-To check looks for the field, not its
+value. A Reply-To set in a provider's dashboard is out of its sight, and so is an
+App Store product, which names no origin.
 
 ## Published media carries no embedded AI indicator (owner-ruled 2026-09-27)
 

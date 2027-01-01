@@ -136,7 +136,8 @@ module ContactAddresses
     return unless contact == DEFAULT_CONTACT
 
     subject = query[/[?&;]subject=(.*)/i, 1]
-    return if subject ? subject.match?(/\A(?:\z|\$|\{|\\\(|(?:%5B|\[|&#91;)[^%\]&])/i) : joined || query.match?(/\$\{|\\\(/)
+    return if joined && subject.to_s.empty?
+    return if subject ? subject.match?(/\A(?:\$|\{|\\\(|(?:%5B|\[|&#91;)[^%\]&])/i) : query.match?(/\$\{|\\\(/)
 
     "#{address} needs a subject that names the app, as [Pathfinder] Help"
   end

@@ -193,6 +193,7 @@ class ContactAddressesTest < Minitest::Test
     assert_empty findings("fixture", "src/a.ts" => APP)
     assert_flags(/subject/, "fixture", "a.html" => "\"mailto:help@#{D}\"")
     assert_flags(/subject/, "fixture", "a.html" => "\"mailto:help@#{D}?subject=Help\"")
+    assert_flags(/subject/, "fixture", "a.html" => "\"mailto:help@#{D}?subject=\"")
     assert_empty findings("fixture", "src/a.ts" => "`mailto:help@#{D}?subject=${encodeURIComponent(s)}`")
     assert_empty findings("fixture", "a.swift" => "\"mailto:help@#{D}?subject=\\(subject)\"")
     assert_empty findings("fixture", "a.html" => "mailto:help@#{D}?subject=&#91;Fixture&#93;%20Help")
