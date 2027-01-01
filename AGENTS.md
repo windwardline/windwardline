@@ -9,7 +9,7 @@ Operating contract for AI work in this repo; the global `~/AGENTS.md` still appl
 - The reusable review workflow is inherited by every fleet repo at `@main` — a merge here lands fleet-wide on the next PR. Treat edits to it with production care.
 - Every line of `README.md` is a manual claim about other repos. Verify test counts, the product count, and casing against the source repos before editing — nothing here catches drift.
 - Product names are spec-cased ("Levelflow Cloud"). The fleet table follows the launch registry: a launch or retirement lands here in the same change set as labs and the portfolio.
-- Contact here is mlp@windwardline.com while the apex site uses hello@ — confirm which is canonical before unifying either.
+- Contact addresses follow `FLEET.md`, "Contact addresses". Both are canonical, each in its place: mlp@windwardline.com in this `README.md` and on the portfolio, hello@ on windwardline.com only. Only the owner changes the rule, by a pull request that says so.
 
 ## Declared gates
 
@@ -31,6 +31,7 @@ gate: bash tests/verify-live-headers-test.sh
 gate: bash tests/preview-telemetry-check-test.sh
 gate: ruby tests/media-provenance-test.rb
 gate: ruby tests/supabase-grants-test.rb
+gate: ruby tests/contact-addresses-test.rb
 gate: bash tests/strip-ai-provenance-test.sh
 gate: bash tests/scratch-clone-test.sh
 gate: bash tests/lockfiles-jq-test.sh

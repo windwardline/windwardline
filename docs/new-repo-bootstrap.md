@@ -22,7 +22,9 @@ The manifest's exact fields are:
 - `repository`: lowercase GitHub repository name.
 - `display_name` and `description`: final project copy.
 - `visibility`: `public` or `private`. Omitting it selects `public`.
-- `production_url`: one HTTPS origin, or `null` before launch.
+- `production_url`: one HTTPS origin, or `null` before launch. A repository that
+  names one shows its contact address on a page (`FLEET.md`, "Contact
+  addresses"), or the closing conformance run fails.
 - `automerge_app_id`: `4562963`, the reviewed ID for
   `windward-line-automerge`.
 - `ci_gates`: every named executable `run:` step in `ci.yml`, in workflow
