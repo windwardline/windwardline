@@ -36,6 +36,7 @@ cp "$ROOT/scripts/bootstrap_config_validator.rb" "$HARNESS/scripts/bootstrap_con
 cp "$ROOT/scripts/actions_yaml_inspector.rb" "$HARNESS/scripts/actions_yaml_inspector.rb"
 cp "$ROOT/scripts/media_provenance.rb" "$HARNESS/scripts/media_provenance.rb"
 cp "$ROOT/scripts/supabase_grants.rb" "$HARNESS/scripts/supabase_grants.rb"
+cp "$ROOT/scripts/contact_addresses.rb" "$HARNESS/scripts/contact_addresses.rb"
 mkdir -p "$HARNESS/scripts/lib"
 cp "$ROOT"/scripts/lib/*.jq "$HARNESS/scripts/lib/"
 cp "$ROOT/FLEET.md" "$HARNESS/FLEET.md"
@@ -467,7 +468,7 @@ cat >"$TEST_BIN/conformance" <<'EOF'
 #!/bin/sh
 printf 'fleet conformance invoked\n' >>"$BOOTSTRAP_TEST_GH_LOG"
 here=$(cd "$(dirname "$0")" && pwd)
-for f in lib/lockfile-path.jq lib/lockfiles.jq media_provenance.rb supabase_grants.rb; do
+for f in lib/lockfile-path.jq lib/lockfiles.jq media_provenance.rb supabase_grants.rb contact_addresses.rb; do
   [ -r "$here/$f" ] || { printf 'conformance snapshot is missing %s\n' "$f" >&2; exit 97; }
 done
 printf 'conformance snapshot complete\n' >>"$BOOTSTRAP_TEST_GH_LOG"

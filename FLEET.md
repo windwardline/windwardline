@@ -1052,6 +1052,52 @@ repository states the fact it depends on**, so a later reader can check it.
 And **a bidirectional check between two stores proves nothing until the third
 population — what the provider actually holds — is consulted.**
 
+## Contact addresses (owner-ruled 2026-12-31)
+
+One address per surface, in every repository, existing and future. Only the owner
+changes this rule, by a pull request that says so.
+
+| Address | Use | Repositories |
+|---|---|---|
+| `help@windwardline.com` | Contact, and the Reply-To on every app email where the mail service allows one. The subject names the app: `[Pathfinder] Help` | every product and app |
+| `hello@windwardline.com` | Contact on windwardline.com | `windwardline-com` |
+| `labs@windwardline.com` | Contact on the Labs site | `windwardline-labs` |
+| `media@windwardline.com` | Contact on the Media site | `windwardline-media` |
+| `strategy@windwardline.com` | Contact on the Strategy site | `windwardline-strategy` |
+| `mlp@windwardline.com` | Contact on michaelpeacock.dev and the GitHub profile README | `portfolio` `windwardline` |
+| `login@windwardline.com` | Sends sign-in email | sign-in sender, never shown |
+| `support@windwardline.com` | None | never public |
+
+Every public product gives a visible way to make contact. No personal email
+address appears on any public surface.
+
+**Enforcement.** `scripts/contact_addresses.rb` holds the map and runs inside
+`scripts/fleet-conformance.sh`. It reads the user-facing source of every
+repository at the audit's snapshot commit. A repository the map does not name is
+held to `help@`, so a new one is covered from creation. It fails on:
+
+- any `windwardline.com` address the table does not give that repository, encoded
+  forms included, and one joined in code to `@windwardline.com` or to a role name;
+- a `mailto:` or its `cc` and `bcc` to any other address, and a mailbox at a
+  consumer mail provider the script lists;
+- `login@` in a page, a component, a document, a message file or a link;
+- a literal `help@` link whose subject does not name an app;
+- a direct Resend call in a file that sets no Reply-To;
+- a repository whose `SECURITY.md` names a production origin and whose pages or
+  screens carry no contact link.
+
+`tests/contact-addresses-test.rb` keeps its own copy of the table and the two
+sentences under it. An edit to the map or to that text alone fails it.
+
+**What it does not examine.** `docs/`, tests, `LICENSE`, lockfiles, `AGENTS.md`
+and `CLAUDE.md` are not read, nor are this file and the script in this repository.
+`ops` is private and publishes nothing; the visibility audit fails if that changes.
+The check reads source, not the rendered page, so it cannot tell whether a link is
+easy to find, whether a subject names the right app, or what an address built
+entirely from variables becomes. A Reply-To set in a
+provider's dashboard is out of its sight, and so is an App Store product, which
+names no origin.
+
 ## Published media carries no embedded AI indicator (owner-ruled 2026-09-27)
 
 Media the owner publishes, from any repo on any platform, carries no embedded
@@ -1149,20 +1195,23 @@ and aborts if those populations differ. One public repo left the register on
 ## Held repos
 
 A repo the owner has reserved, which therefore lags a fleet-wide change. Named
-in the checker (`LANE_HELD`, `DEPSCAN_HELD`) and reported on every run rather
+in the checker (`LANE_HELD`, `DEPSCAN_HELD`, `CONTACT_HELD`) and reported on every run rather
 than skipped — a skip list that cannot say why is how fleet-template sat exempt
 while merging eight PRs through no gate. A hold is a dated promise, not an
 exception: it carries the date it was granted and is emptied the moment the
 work it was protecting lands. The checker parses this table, including each
-  row's `dependency-scan` and `auto-merge lane` categories, and aborts if the
+  row's `dependency-scan`, `auto-merge lane` and `contact addresses` categories, and aborts if the
   executable held populations differ. Every registered repository must still
   exist and be live. A held behavior that has already caught up is itself drift;
   the register cannot preserve a stale exception after its premise disappears.
 
 | Repo | Held since | Behind | Closing it |
 |---|---|---|---|
+| `craft` | 2026-12-31 | contact addresses: no contact shown | A `help@` link, then this row goes |
+| `mimic` | 2026-12-31 | contact addresses: no contact shown | A `help@` link, then this row goes |
 
-None held. `craft` was, from 2026-08-17 until the owner lifted it on 2026-12-07.
+A contact hold excuses a missing contact or Reply-To, never a wrong address. Until
+2026-12-31 the last hold was `craft`, which the owner lifted on 2026-12-07.
 
 Two canonical-template behaviors remain unresolved owner-decision follow-ups,
 not holds or exceptions. Lines 42–43 of
@@ -1247,6 +1296,10 @@ script that runs nowhere else.
    auto-merge lane and scratch-clone helper to their canonical blobs at this
    repo's captured default-branch commit; and reports a registered
    no-deployment repo that has started to deploy.
+
+   It passes the same snapshot to `scripts/contact_addresses.rb`, which holds every
+   repository's user-facing source to "Contact addresses": about 1,000 files in
+   45 seconds on 2026-12-31.
 
    It checks the OSV remediation sweeper, which shares the checker's lockfile
    recognition in `scripts/lib/lockfiles.jq`. Test fixtures here carry a

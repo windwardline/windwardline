@@ -31,11 +31,13 @@ YAML_INSPECTOR="$here/actions_yaml_inspector.rb"
 PIN_AUDITOR="$here/verify-action-pins.sh"
 MEDIA_AUDITOR="$here/media_provenance.rb"
 SUPABASE_AUDITOR="$here/supabase_grants.rb"
+CONTACT_AUDITOR="$here/contact_addresses.rb"
 command -v ruby >/dev/null 2>&1 || { echo "ERROR: ruby is required for fail-closed YAML inspection." >&2; exit 2; }
 [ -r "$YAML_INSPECTOR" ] || { echo "ERROR: YAML inspector is missing: $YAML_INSPECTOR" >&2; exit 2; }
 [ -r "$PIN_AUDITOR" ] || { echo "ERROR: action-pin auditor is missing: $PIN_AUDITOR" >&2; exit 2; }
 [ -r "$MEDIA_AUDITOR" ] || { echo "ERROR: published-media auditor is missing: $MEDIA_AUDITOR" >&2; exit 2; }
 [ -r "$SUPABASE_AUDITOR" ] || { echo "ERROR: Supabase grants auditor is missing: $SUPABASE_AUDITOR" >&2; exit 2; }
+[ -r "$CONTACT_AUDITOR" ] || { echo "ERROR: contact-address auditor is missing: $CONTACT_AUDITOR" >&2; exit 2; }
 NO_DEPLOYMENT="windwardline ops"   # mirrors FLEET.md's exceptions register exactly
 PRIVATE_BY_DESIGN="ops second-look"     # mirrors FLEET.md's private-by-design register
 # Repos the owner has reserved, which therefore lag a fleet-wide change. Named
@@ -44,6 +46,7 @@ PRIVATE_BY_DESIGN="ops second-look"     # mirrors FLEET.md's private-by-design r
 # Empty this the moment the hold lifts — see FLEET.md's held-repos note.
 LANE_HELD=""
 DEPSCAN_HELD=""
+CONTACT_HELD="craft mimic"
 FILES="AGENTS.md CLAUDE.md LICENSE SECURITY.md .github/dependabot.yml .github/workflows/ci.yml .github/workflows/security.yml .github/workflows/claude-review.yml"
 # Detectable parallel-stack markers (FLEET.md Preferred stack). A recorded
 # "Stack exception (owner-approved" line in the repo's AGENTS.md waives them.
@@ -887,11 +890,14 @@ doc_lane_held=$(register_rows '## Held repos' 'auto-merge lane') \
   || die_incomplete "FLEET.md Held repos register was missing or duplicated."
 doc_scan_held=$(register_rows '## Held repos' 'dependency-scan') \
   || die_incomplete "FLEET.md Held repos register was missing or duplicated."
+doc_contact_held=$(register_rows '## Held repos' 'contact addresses') \
+  || die_incomplete "FLEET.md Held repos register was missing or duplicated."
 code_no_deployment=$(printf '%s\n' "$NO_DEPLOYMENT" | normalize_words)
 code_private=$(printf '%s\n' "$PRIVATE_BY_DESIGN" | normalize_words)
-code_held=$(printf '%s\n%s\n' "$LANE_HELD" "$DEPSCAN_HELD" | normalize_words)
+code_held=$(printf '%s\n%s\n%s\n' "$LANE_HELD" "$DEPSCAN_HELD" "$CONTACT_HELD" | normalize_words)
 code_lane_held=$(printf '%s\n' "$LANE_HELD" | normalize_words)
 code_scan_held=$(printf '%s\n' "$DEPSCAN_HELD" | normalize_words)
+code_contact_held=$(printf '%s\n' "$CONTACT_HELD" | normalize_words)
 [ "$doc_no_deployment" = "$code_no_deployment" ] \
   || die_incomplete "FLEET.md Exceptions register does not match checker NO_DEPLOYMENT."
 [ "$doc_private" = "$code_private" ] \
@@ -902,7 +908,9 @@ code_scan_held=$(printf '%s\n' "$DEPSCAN_HELD" | normalize_words)
   || die_incomplete "FLEET.md auto-merge held rows do not match checker LANE_HELD."
 [ "$doc_scan_held" = "$code_scan_held" ] \
   || die_incomplete "FLEET.md dependency-scan held rows do not match checker DEPSCAN_HELD."
-registered_repos=$(printf '%s\n%s\n%s\n%s\n' "$NO_DEPLOYMENT" "$PRIVATE_BY_DESIGN" "$LANE_HELD" "$DEPSCAN_HELD" \
+[ "$doc_contact_held" = "$code_contact_held" ] \
+  || die_incomplete "FLEET.md contact-address held rows do not match checker CONTACT_HELD."
+registered_repos=$(printf '%s\n%s\n%s\n%s\n%s\n' "$NO_DEPLOYMENT" "$PRIVATE_BY_DESIGN" "$LANE_HELD" "$DEPSCAN_HELD" "$CONTACT_HELD" \
   | normalize_words)
 for registered_repo in $registered_repos; do
   capture_repo_snapshot "$registered_repo"
@@ -2969,6 +2977,21 @@ case "$supabase_rc" in
   0) ;;
   1) fail=1 ;;
   *) die_incomplete "SUPABASE GRANTS AUDIT INCOMPLETE (rc=$supabase_rc) — no fleet drift classification is valid." ;;
+esac
+
+# Contact addresses, in one pass across the whole account (FLEET.md "Contact
+# addresses"). Every repository's user-facing source is read at the same snapshot
+# commits. A repo the auditor's map does not name is held to the product address,
+# so a new one is covered from creation. CONTACT_HELD excuses a missing contact
+# only, never a wrong address, and a hold whose gap has closed is drift.
+echo
+contact_rc=0
+printf '%s\n' "$REPO_SHA_ROWS" \
+  | ruby "$CONTACT_AUDITOR" audit --snapshot-manifest - "$repo_actual" "$CONTACT_HELD" || contact_rc=$?
+case "$contact_rc" in
+  0) ;;
+  1) fail=1 ;;
+  *) die_incomplete "CONTACT ADDRESS AUDIT INCOMPLETE (rc=$contact_rc) — no fleet drift classification is valid." ;;
 esac
 
 if [ "$fail" -eq 0 ]; then

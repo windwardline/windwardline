@@ -7,7 +7,12 @@ TMP=$(mktemp -d "${TMPDIR:-/tmp}/fleet-conformance-test.XXXXXX")
 trap 'rm -rf "$TMP"' EXIT HUP INT TERM
 
 mkdir -p "$TMP/subject/scripts" "$TMP/subject/templates" "$TMP/bin"
-cp "$ROOT/scripts/fleet-conformance.sh" "$TMP/subject/scripts/fleet-conformance.sh"
+# The shipped contact holds name live repositories this fixture fleet does not
+# have, so the subject's own register is set per scenario. The shipped one is
+# compared with FLEET.md in tests/contact-addresses-test.rb.
+sed 's/^CONTACT_HELD=.*/CONTACT_HELD=""; case "$MOCK_SCENARIO" in contact_held*) CONTACT_HELD=fixture ;; esac/' \
+  "$ROOT/scripts/fleet-conformance.sh" >"$TMP/subject/scripts/fleet-conformance.sh"
+chmod +x "$TMP/subject/scripts/fleet-conformance.sh"
 cp "$ROOT/scripts/actions_yaml_inspector.rb" "$TMP/subject/scripts/actions_yaml_inspector.rb"
 mkdir -p "$TMP/subject/scripts/lib"
 cp "$ROOT"/scripts/lib/*.jq "$TMP/subject/scripts/lib/"
@@ -61,6 +66,21 @@ end
 puts "Supabase grants conformant — 0 migration(s) across 0 Supabase repo(s) of #{ARGV[3]}; 0 dated on or after 20261020 and judged."
 exit 0
 SUPABASE_AUDITOR
+cat >"$TMP/subject/scripts/contact_addresses.rb" <<'CONTACT_AUDITOR'
+# Test double for the contact-address auditor: same snapshot manifest, plus the
+# held register. The checker must pass both and preserve the exit status.
+exit 2 unless ARGV[0] == "audit" && ARGV[1] == "--snapshot-manifest" && ARGV[2] == "-"
+manifest = $stdin.read
+exit 2 unless manifest.lines.count { |l| !l.strip.empty? } == ARGV[3].to_i
+case ENV["MOCK_SCENARIO"]
+when "contact_auditor_incomplete" then exit 2
+when "contact_auditor_drift"
+  puts "fixture                index.html:1: wrong@example.com is not this repository's contact"
+  exit 1
+end
+puts "Contact addresses examined #{ARGV[3]} repo(s), held=[#{ARGV[4]}]"
+exit 0
+CONTACT_AUDITOR
 
 cat >"$TMP/bin/gh" <<'MOCK_GH'
 #!/bin/bash
@@ -1613,6 +1633,11 @@ MD
 ## Held repos
 | Repo | Behind |
 |---|---|
+MD
+  case "$1" in
+    contact_held|contact_hold_only_in_doc) printf '| `fixture` | contact addresses |\n' ;;
+  esac
+  cat <<'MD'
 ## Exceptions register
 | Repo | Exception |
 |---|---|
@@ -2416,6 +2441,12 @@ run_case media-auditor-drift-fails media_auditor_drift 1 'site/og.png: c2pa'
 run_case media-auditor-incomplete-preserves-exit-two media_auditor_incomplete 2 'PUBLISHED MEDIA AUDIT INCOMPLETE'
 run_case supabase-auditor-drift-fails supabase_auditor_drift 1 'public.widgets has no GRANT or REVOKE for anon'
 run_case supabase-auditor-incomplete-preserves-exit-two supabase_auditor_incomplete 2 'SUPABASE GRANTS AUDIT INCOMPLETE'
+run_case contact-auditor-runs-on-a-conformant-fleet valid 0 'Contact addresses examined [0-9]+ repo\(s\), held=\[\]'
+run_case contact-auditor-drift-fails contact_auditor_drift 1 "wrong@example.com is not this repository's contact"
+run_case contact-auditor-incomplete-preserves-exit-two contact_auditor_incomplete 2 'CONTACT ADDRESS AUDIT INCOMPLETE'
+run_case contact-holds-reach-the-auditor contact_held 0 'held=\[fixture\]'
+run_case contact-hold-missing-from-the-document-aborts contact_held_only_in_code 2 'does not match checker held populations'
+run_case contact-hold-missing-from-the-checker-aborts contact_hold_only_in_doc 2 'does not match checker held populations'
 # The registers the checker hardcodes are compared, in every other test, against
 # a FIXTURE FLEET.md this suite writes itself. That can only ever prove the
 # checker agrees with the fixture. On 2026-08-31 a register row was edited in

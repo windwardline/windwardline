@@ -316,6 +316,7 @@ mkdir "$tmp/bootstrap-owned" "$tmp/bootstrap-owned/lib"
   "$CONFORMANCE_BIN" "$tmp/bootstrap-owned/fleet-conformance.sh" \
   "$SCRIPT_DIR/media_provenance.rb" "$tmp/bootstrap-owned/media_provenance.rb" \
   "$SCRIPT_DIR/supabase_grants.rb" "$tmp/bootstrap-owned/supabase_grants.rb" \
+  "$SCRIPT_DIR/contact_addresses.rb" "$tmp/bootstrap-owned/contact_addresses.rb" \
   "$SCRIPT_DIR/lib/lockfile-path.jq" "$tmp/bootstrap-owned/lib/lockfile-path.jq" \
   "$SCRIPT_DIR/lib/lockfiles.jq" "$tmp/bootstrap-owned/lib/lockfiles.jq" \
   || die "bootstrap-owned source snapshot failed"
