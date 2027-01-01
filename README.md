@@ -9,7 +9,7 @@ enforced in CI.
 
 | Product | What it is | Live |
 |---|---|---|
-| [Pathfinder](https://github.com/windwardline/pathfinder) | Reentry routing — only confirmed facts affect the route | [pathfinder.windwardline.com](https://pathfinder.windwardline.com) |
+| [Pathfinder](https://github.com/windwardline/pathfinder) | Puts the tasks after prison in order, with Virginia guides to food and a state ID | [pathfinder.windwardline.com](https://pathfinder.windwardline.com) |
 | [Levelflow Cloud](https://github.com/windwardline/levelflow-cloud) | Disciplined market review — RLS on all 10 tables, fail-closed analyzer | [levelflow.windwardline.com](https://levelflow.windwardline.com) |
 | [Mimic](https://github.com/windwardline/mimic) | D&D Beyond PDF → Roll20 JSON, no OCR | [mimic.windwardline.com](https://mimic.windwardline.com) |
 | [That's Extra](https://github.com/windwardline/thats-extra) | Extra work, confirmed by the person who asked for it, then written up as a change order | [thats-extra.windwardline.com](https://thats-extra.windwardline.com) |
