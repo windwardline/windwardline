@@ -46,7 +46,7 @@ PRIVATE_BY_DESIGN="ops second-look"     # mirrors FLEET.md's private-by-design r
 # Empty this the moment the hold lifts — see FLEET.md's held-repos note.
 LANE_HELD=""
 DEPSCAN_HELD=""
-CONTACT_HELD="craft mimic"
+CONTACT_HELD=""
 FILES="AGENTS.md CLAUDE.md LICENSE SECURITY.md .github/dependabot.yml .github/workflows/ci.yml .github/workflows/security.yml .github/workflows/claude-review.yml"
 # Detectable parallel-stack markers (FLEET.md Preferred stack). A recorded
 # "Stack exception (owner-approved" line in the repo's AGENTS.md waives them.

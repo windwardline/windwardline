@@ -1207,11 +1207,9 @@ work it was protecting lands. The checker parses this table, including each
 
 | Repo | Held since | Behind | Closing it |
 |---|---|---|---|
-| `craft` | 2026-12-31 | contact addresses: no contact shown | A `help@` link, then this row goes |
-| `mimic` | 2026-12-31 | contact addresses: no contact shown | A `help@` link, then this row goes |
 
-A contact hold excuses a missing contact or Reply-To, never a wrong address. Until
-2026-12-31 the last hold was `craft`, which the owner lifted on 2026-12-07.
+None held. `craft` was, from 2026-08-17 until the owner lifted it on 2026-12-07.
+A contact hold excuses a missing contact or Reply-To, never a wrong address.
 
 Two canonical-template behaviors remain unresolved owner-decision follow-ups,
 not holds or exceptions. Lines 42–43 of
